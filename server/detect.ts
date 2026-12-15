@@ -14,15 +14,15 @@ export function classifyQuota(outcome: Outcome, timeline: readonly TimelineItem[
     : null;
   if (detected && resetHint.test(detected.reason)) return detected;
 
-  for (const item of timeline.slice(-8).reverse()) {
+  // A quota stop ends the turn, so only the trailing run of quota messages counts.
+  for (const item of timeline.toReversed()) {
     const message = item.type === "assistant_message" ? item.text
       : item.type === "error" || item.type === "notification" ? item.message
       : undefined;
-    if (message && quotaMessage.test(message.trim())) {
-      const match = { reason: message, kind: item.type };
-      if (resetHint.test(message)) return match;
-      detected ??= match;
-    }
+    if (!message || !quotaMessage.test(message.trim())) break;
+    const match = { reason: message, kind: item.type };
+    if (resetHint.test(message)) return match;
+    detected ??= match;
   }
   return detected;
 }

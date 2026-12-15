@@ -33,6 +33,19 @@ test("keeps the reset from the timeline when the outcome only reports a rate lim
   ), { kind: "assistant_message", reason: fiveHour });
 });
 
+test("ignores a quota phrase that the turn moved past", () => {
+  const timeline = [
+    { type: "assistant_message", text: "Rate limit exceeded. I'll wait a minute and retry the request." },
+    { type: "tool_call" },
+    { type: "assistant_message", text: "The retry worked and all tests pass." },
+  ];
+  assert.equal(classifyQuota({ kind: "completed" }, timeline), null);
+  assert.equal(classifyQuota({ kind: "completed" }, timeline.slice(0, 2)), null);
+  assert.deepEqual(classifyQuota({ kind: "completed" }, [...timeline, { type: "assistant_message", text: fiveHour }]), {
+    kind: "assistant_message", reason: fiveHour,
+  });
+});
+
 const now = Date.parse("2026-12-14T16:00:00Z");
 const windows = [
   { id: "five_hour", label: "5-hour", usedPct: 100, resetsAt: "2026-12-14T18:00:00Z" },
