@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { openStore, type PendingResume } from "../server/store.ts";
+import { resumeAttempts, startScheduler } from "../server/scheduler.ts";
+
+const now = Date.parse("2026-12-14T16:00:00Z");
+const message = "[System Error] Rate limit exceeded. Please try again later.";
+const entry = (agentId: string, offset: number, attempts = 0): PendingResume => ({
+  agentId, provider: "opencode", resetAt: new Date(now + offset).toISOString(),
+  source: "backoff", reason: message, attempts,
+});
+
+function setup(t: TestContext) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+  const dir = mkdtempSync(join(tmpdir(), "quota-resume-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "state.json");
+  const sent: { id: string; attempts: number }[] = [];
+  const logs: string[] = [];
+  const start = (archived = new Set<string>(), running = new Set<string>()) => {
+    const scheduler = startScheduler({
+      store: openStore(file),
+      fetchAgent: async (id) => ({
+        provider: "opencode", status: running.has(id) ? "running" : "idle",
+        archivedAt: archived.has(id) ? new Date(now).toISOString() : null,
+      }),
+      send: async (id, messageId) => { sent.push({ id, attempts: resumeAttempts(messageId) }); },
+      log: (message) => logs.push(message),
+    });
+    t.after(() => scheduler.stop());
+    return scheduler;
+  };
+  return { file, sent, logs, start };
+}
+
+test("overwriting an agent's schedule leaves one durable resume", async (t) => {
+  const { file, sent, start } = setup(t);
+  const scheduler = start();
+  scheduler.schedule(entry("agent", 1_000), 24);
+  scheduler.schedule(entry("agent", 2_000), 24);
+  assert.deepEqual(openStore(file).entries(), [entry("agent", 2_000)]);
+
+  t.mock.timers.tick(1_000);
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  t.mock.timers.tick(1_000);
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ id: "agent", attempts: 1 }]);
+  assert.deepEqual(openStore(file).entries(), []);
+});
+
+test("restart re-arms future entries and staggers past-due entries", async (t) => {
+  const { file, sent, start } = setup(t);
+  const first = start();
+  first.schedule(entry("overdue", 1_000), 24);
+  first.schedule(entry("also-overdue", 1_000), 24);
+  first.schedule(entry("future", 90_000), 24);
+  first.stop();
+  t.mock.timers.tick(5_000);
+  start();
+
+  t.mock.timers.tick(0);
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ id: "overdue", attempts: 1 }]);
+  t.mock.timers.tick(29_999);
+  await Promise.resolve();
+  assert.equal(sent.length, 1);
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  assert.deepEqual(sent[1], { id: "also-overdue", attempts: 1 });
+  t.mock.timers.tick(55_000);
+  await Promise.resolve();
+  assert.deepEqual(sent[2], { id: "future", attempts: 1 });
+  assert.deepEqual(openStore(file).entries(), []);
+});
+
+test("drops archived, running, and manually resumed agents", async (t) => {
+  const { file, sent, start } = setup(t);
+  const scheduler = start(new Set(["archived"]), new Set(["running"]));
+  for (const id of ["archived", "running", "manual"]) scheduler.schedule(entry(id, 1_000), 24);
+  scheduler.cancel("manual");
+
+  t.mock.timers.tick(1_000);
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(openStore(file).entries(), []);
+});
+
+test("skips waits beyond 24 hours and stops after the third resume hits quota", async (t) => {
+  const { file, sent, logs, start } = setup(t);
+  const scheduler = start();
+  scheduler.schedule(entry("long-wait", 86_400_001), 24);
+  scheduler.schedule(entry("agent", 1_000, 2), 24);
+  t.mock.timers.tick(1_000);
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ id: "agent", attempts: 3 }]);
+  scheduler.schedule(entry("agent", 2_000, sent[0].attempts), 24);
+  assert.match(logs[0], /exceeds the 24-hour wait limit/);
+  assert.match(logs[1], /All 3 resume attempts/);
+  assert.deepEqual(openStore(file).entries(), []);
+});
+
+test("chunks delays above the Node timer cap", async (t) => {
+  const { sent, start } = setup(t);
+  const scheduler = start();
+  scheduler.schedule(entry("agent", 2 ** 31 + 1_000), 720);
+  t.mock.timers.tick(2 ** 31 - 1);
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  t.mock.timers.tick(1_001);
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ id: "agent", attempts: 1 }]);
+});

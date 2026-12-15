@@ -1,0 +1,53 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { z } from "zod";
+
+const pendingResume = z.strictObject({
+  agentId: z.string(),
+  provider: z.string(),
+  resetAt: z.iso.datetime(),
+  source: z.enum(["usage", "message", "backoff"]),
+  reason: z.string(),
+  attempts: z.number().int().nonnegative(),
+});
+
+export type PendingResume = z.infer<typeof pendingResume>;
+export type State = Record<string, PendingResume>;
+
+export function openStore(file: string) {
+  let state: State = {};
+  try {
+    const stored = z.record(z.string(), pendingResume).parse(JSON.parse(readFileSync(file, "utf8")));
+    if (Object.entries(stored).some(([id, entry]) => id !== entry.agentId)) {
+      throw new Error("Quota resume state contains a mismatched agent ID");
+    }
+    state = stored;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+
+  function write(next: State) {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const temp = `${file}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temp, JSON.stringify(next) + "\n", { flag: "wx", mode: 0o600 });
+      renameSync(temp, file);
+    } finally {
+      rmSync(temp, { force: true });
+    }
+    state = next;
+  }
+
+  return {
+    get: (id: string) => Object.hasOwn(state, id) ? state[id] : undefined,
+    entries: () => Object.values(state),
+    put: (entry: PendingResume) => write({ ...state, [entry.agentId]: entry }),
+    remove(id: string) {
+      if (!Object.hasOwn(state, id)) return;
+      const next = { ...state };
+      delete next[id];
+      write(next);
+    },
+  };
+}
