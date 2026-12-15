@@ -60,9 +60,11 @@ A message counts as a quota stop when it starts with one of these phrases, with 
 | Codex 0.177.4 | `You’ve hit your usage limit` (curly apostrophe), including `… for <model>. Switch to another model now` | `Try again at 3:15 PM.` or `Try again at Dec 16th, 2026 3:15 PM.`, read in the daemon's local time zone |
 | Codex | `Your workspace is out of credits.` | backoff |
 | OpenCode 2.5.1 | `Rate limit exceeded.` (seen on `opencode-go` models), `Free usage limit reached.` (free models), or `OpenCode Go usage limit reached.` with an optional limit name before `usage` | backoff |
-| Antigravity | `⚠ Third-party quota reached.` or `⚠ Individual quota reached.` | `Resets in 2h57m49s.` |
+| Antigravity | `⚠ Third-party quota reached.`, `⚠ Individual quota reached.`, or `⚠ 5-hour third-party usage limit reached.` and other `⚠ … usage limit reached.` notices | `Resets in 2h57m49s.` |
 
 Codex takes the reset from the exhausted `five_hour` or `weekly` usage window first. Codex prints its retry time without a zone, so the plugin assumes Codex runs on the same machine and zone as the Paseo daemon. A message that says `try again later` uses the backoff.
+
+Antigravity reads the third-party usage window when the notice names a third-party limit, and otherwise the window for the agent's model family.
 
 OpenCode messages carry no reset time, so OpenCode resumes use the backoff unless the daemon reports an exhausted usage window. The plugin ignores OpenCode's `Workspace usage limit reached.` budget stop, because an admin must raise that limit.
 

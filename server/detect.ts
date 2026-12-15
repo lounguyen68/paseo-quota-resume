@@ -5,7 +5,7 @@ type Outcome = PluginHookEvents["agent.turn.after"]["outcome"];
 type Window = PaseoProviderUsageResult["providers"][number]["windows"][number];
 type TimelineItem = { type: string; text?: string; message?: string };
 
-const quotaMessage = /^(?:\[System Error\]\s*)?(?:You['’]ve hit your (?:(?:5-hour|session|weekly|monthly) limit|usage limit)\b|Rate limit exceeded\.|Free usage limit reached\.|OpenCode Go (?:[\w -]+ )?usage limit reached\.|Your workspace is out of credits\.|(?:⚠\s*)?(?:Third-party|Individual) quota reached\.)/i;
+const quotaMessage = /^(?:\[System Error\]\s*)?(?:You['’]ve hit your (?:(?:5-hour|session|weekly|monthly) limit|usage limit)\b|Rate limit exceeded\.|Free usage limit reached\.|OpenCode Go (?:[\w -]+ )?usage limit reached\.|Your workspace is out of credits\.|(?:⚠\s*)?(?:Third-party|Individual) quota reached\.|⚠\s*(?:[\w-]+ )*usage limit reached\.)/i;
 const resetHint = /\bresets\s|\btry again at\s/i;
 
 export function classifyQuota(outcome: Outcome, timeline: readonly TimelineItem[]) {
@@ -124,8 +124,8 @@ export function resolveResetAt(
   const limit = windowKind === "5-hour" || windowKind === "session"
     ? /^(?:five[_-]hour|5h|session)$/
     : windowKind ? new RegExp(`^${windowKind}(?:$|[_-])`) : null;
-  const modelFamily = model ? (/gemini/i.test(model) ? "gemini" : "3p")
-    : /third-party quota/i.test(message) ? "3p" : null;
+  const modelFamily = /\bthird-party (?:quota|usage limit)\b/i.test(message) ? "3p"
+    : model ? (/gemini/i.test(model) ? "gemini" : "3p") : null;
   const candidates = usage.flatMap((window) => {
     let id = window.id;
     if (provider === "antigravity") {

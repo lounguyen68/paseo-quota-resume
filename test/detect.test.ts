@@ -145,3 +145,22 @@ test("classifies OpenCode free and Go usage-limit messages", () => {
   const budget = "Workspace usage limit reached. Model use is paused until the limit resets.";
   assert.equal(classifyQuota({ kind: "failed", error: { message: budget } }, []), null);
 });
+
+// Antigravity assistant message recorded in the Paseo database for a gemini-4-neon agent.
+const agyUsageLimit = "\n⚠ 5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit to reset. Resets in 4h56m53s.\n";
+
+test("classifies Antigravity's usage-limit notice and trusts its named model family", () => {
+  assert.deepEqual(classifyQuota({ kind: "completed" }, [{ type: "assistant_message", text: agyUsageLimit }]), {
+    kind: "assistant_message", reason: agyUsageLimit,
+  });
+  const usage = [
+    { id: "gemini-5h", label: "Gemini", usedPct: 100, resetsAt: "2026-12-14T18:00:00Z" },
+    { id: "3p-5h", label: "Third-party", usedPct: 100, resetsAt: "2026-12-14T19:00:00Z" },
+  ];
+  assert.deepEqual(resolveResetAt("antigravity", "gemini-4-neon", agyUsageLimit, usage, now), {
+    resetAt: "2026-12-14T19:01:30.000Z", source: "usage",
+  });
+  assert.deepEqual(resolveResetAt("antigravity", null, agyUsageLimit, [], now), {
+    resetAt: "2026-12-14T20:58:23.000Z", source: "message",
+  });
+});
