@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { PaseoAgent } from "@getpaseo/client";
 import type { PendingResume, openStore } from "./store.ts";
 
@@ -10,18 +9,9 @@ type Agent = Pick<PaseoAgent, "provider" | "status" | "archivedAt" | "activeTurn
 type SchedulerOptions = {
   store: ReturnType<typeof openStore>;
   fetchAgent: (id: string) => Promise<Agent | null>;
-  send: (id: string, messageId: string) => Promise<void>;
+  send: (id: string) => Promise<boolean>;
   log: (message: string) => void;
 };
-
-function resumeMessageId(entry: PendingResume) {
-  const hash = createHash("sha256").update(JSON.stringify([entry.agentId, entry.resetAt])).digest("hex");
-  return `paseo-quota-resume:${entry.attempts + 1}:${hash}`;
-}
-
-export function resumeAttempts(messageId: string | undefined) {
-  return Number(/^paseo-quota-resume:([1-3]):[a-f0-9]{64}$/.exec(messageId ?? "")?.[1] ?? 0);
-}
 
 export function startScheduler({ store, fetchAgent, send, log }: SchedulerOptions) {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -70,21 +60,29 @@ export function startScheduler({ store, fetchAgent, send, log }: SchedulerOption
         arm(entry, nextSendAt);
         return;
       }
-      // Consume the entry first so a crash after sending cannot replay the prompt.
-      cancel(entry.agentId);
+      // Persist the claim before sending so a restart cannot replay the prompt.
+      const sent: PendingResume = { ...entry, phase: "sent" };
+      store.put(sent);
       nextSendAt = Date.now() + spacing;
-      await send(entry.agentId, resumeMessageId(entry));
+      const delivered = await send(entry.agentId).catch((error: unknown) => {
+        log(`Resume send failed for ${entry.agentId}: ${String(error)}`);
+        return false;
+      });
+      if (!delivered && isPending(sent)) cancel(entry.agentId);
     } catch (error) {
       log(`Resume failed for ${entry.agentId}: ${String(error)}`);
       if (isPending(entry)) arm(entry, Date.now() + 60_000);
     }
   }
 
-  for (const entry of store.entries()) arm(entry);
+  for (const entry of store.entries()) {
+    if (entry.phase === "scheduled") arm(entry);
+  }
 
   return {
-    schedule(entry: PendingResume, maxWaitHours: number) {
+    schedule(resume: Omit<PendingResume, "phase">, maxWaitHours: number) {
       if (stopped) return;
+      const entry: PendingResume = { ...resume, phase: "scheduled" };
       if (entry.attempts >= maxAttempts) {
         cancel(entry.agentId);
         log(`Skipped ${entry.agentId}. All ${maxAttempts} resume attempts hit a usage limit.`);
@@ -99,6 +97,9 @@ export function startScheduler({ store, fetchAgent, send, log }: SchedulerOption
       arm(entry);
     },
     cancel,
+    cancelScheduled(id: string) {
+      if (store.get(id)?.phase === "scheduled") cancel(id);
+    },
     stop() {
       stopped = true;
       for (const timer of timers.values()) clearTimeout(timer);

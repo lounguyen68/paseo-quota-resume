@@ -6,21 +6,25 @@ type Window = PaseoProviderUsageResult["providers"][number]["windows"][number];
 type TimelineItem = { type: string; text?: string; message?: string };
 
 const quotaMessage = /^(?:\[System Error\]\s*)?(?:You've hit your (?:5-hour|session|weekly|monthly) limit\b|Rate limit exceeded\.|Your workspace is out of credits\.|(?:⚠\s*)?(?:Third-party|Individual) quota reached\.)/i;
+const resetHint = /\bresets\s/i;
 
 export function classifyQuota(outcome: Outcome, timeline: readonly TimelineItem[]) {
-  if (outcome.kind === "failed" && quotaMessage.test(outcome.error.message.trim())) {
-    return { reason: outcome.error.message, kind: "outcome.failed" } as const;
-  }
+  let detected = outcome.kind === "failed" && quotaMessage.test(outcome.error.message.trim())
+    ? { reason: outcome.error.message, kind: "outcome.failed" }
+    : null;
+  if (detected && resetHint.test(detected.reason)) return detected;
 
   for (const item of timeline.slice(-8).reverse()) {
     const message = item.type === "assistant_message" ? item.text
       : item.type === "error" || item.type === "notification" ? item.message
       : undefined;
     if (message && quotaMessage.test(message.trim())) {
-      return { reason: message, kind: item.type };
+      const match = { reason: message, kind: item.type };
+      if (resetHint.test(message)) return match;
+      detected ??= match;
     }
   }
-  return null;
+  return detected;
 }
 
 const minute = 60_000;
@@ -65,7 +69,7 @@ function wallClockReset(message: string, now: number): number | undefined {
 }
 
 function messageReset(message: string, now: number) {
-  const relative = message.match(/\bresets in\s+(?=\d)(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?\b/i);
+  const relative = message.match(/\bresets in\s+(?=\d+[dhms])(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?\b/i);
   if (relative) {
     const [, days = "0", hours = "0", minutes = "0", seconds = "0"] = relative;
     const reset = now + Number(days) * day + Number(hours) * 60 * minute
@@ -87,14 +91,16 @@ export function resolveResetAt(
   const limit = windowKind === "5-hour" || windowKind === "session"
     ? /^(?:five[_-]hour|5h|session)$/
     : windowKind ? new RegExp(`^${windowKind}(?:$|[_-])`) : null;
-  const modelFamily = /third-party quota/i.test(message) ? "3p"
-    : model ? (/gemini/i.test(model) ? "gemini" : "3p") : null;
+  const modelFamily = model ? (/gemini/i.test(model) ? "gemini" : "3p")
+    : /third-party quota/i.test(message) ? "3p" : null;
   const candidates = usage.flatMap((window) => {
     let id = window.id;
     if (provider === "antigravity") {
       if (!modelFamily || !id.startsWith(`${modelFamily}-`)) return [];
       id = id.slice(modelFamily.length + 1);
     }
+    const modelLimit = id.match(/^weekly_model_(.+)$/)?.[1];
+    if (modelLimit && !model?.toLowerCase().includes(modelLimit)) return [];
     const exhausted = (window.usedPct ?? 0) >= 100;
     if (limit ? !limit.test(id) : !exhausted) return [];
     const time = Date.parse(window.resetsAt ?? "");

@@ -1,4 +1,157 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createHostClient, parseHostTarget } from "@getpaseo/client/node";
+import { defineSettings } from "@getpaseo/plugin";
 import type { PluginServerContribution } from "@getpaseo/plugin/server";
+import { isLocalHostTarget } from "@getpaseo/protocol/host-target";
+import { z } from "zod";
+import { classifyQuota, resolveResetAt } from "./server/detect.ts";
+import { startScheduler } from "./server/scheduler.ts";
+import { openStore } from "./server/store.ts";
 
-const contribute: PluginServerContribution = () => () => {};
+const id = "paseo-quota-resume";
+const settingsDefinition = defineSettings({
+  id,
+  scope: "host",
+  version: 1,
+  schema: z.strictObject({
+    includeSubagents: z.boolean().default(false),
+    maxWaitHours: z.number().positive().default(24),
+    resumePrompt: z.string().trim().min(1).default(
+      "Your usage limit has reset. Continue the task you were working on from where you stopped.",
+    ),
+  }),
+});
+
+const contribute: PluginServerContribution = (server) => {
+  const home = process.env.PASEO_HOME ?? join(homedir(), ".paseo");
+  const store = openStore(join(home, "plugin-data", id, "state.json"));
+  const settings = server.registerSettings(settingsDefinition);
+  const log = (message: string) => console.info(`[${id}] ${message}`);
+  const inspections = new Map<string, object>();
+  let client: ReturnType<typeof createHostClient> | undefined;
+  let connecting: Promise<NonNullable<typeof client>> | undefined;
+  let stopped = false;
+
+  async function readSettings() {
+    const state = await settings.read();
+    if (state.status === "invalid") throw new Error(state.error);
+    return state.values;
+  }
+
+  // Hooks receive a scoped API, but startup timers have no hook context.
+  function connect() {
+    connecting ??= (async () => {
+      const pid = z.object({ listen: z.string() }).parse(
+        JSON.parse(await readFile(join(home, "paseo.pid"), "utf8")),
+      );
+      const listen = pid.listen.replace(/^0\.0\.0\.0:/, "127.0.0.1:").replace(/^\[::\]:/, "[::1]:");
+      if (!isLocalHostTarget(parseHostTarget(listen))) throw new Error("Paseo needs a local listener for quota resumes");
+      await client?.close();
+      if (stopped) throw new Error("Quota resume plugin is stopping");
+      const connection = createHostClient(listen, {
+        clientId: `${id}-${randomUUID()}`,
+        clientType: "cli",
+        connectTimeoutMs: 5_000,
+        reconnect: { enabled: false },
+        localCredential: async () => (await readFile(join(home, "local-credential"), "utf8")).trim(),
+      });
+      client = connection;
+      try {
+        await connection.connect();
+        return connection;
+      } catch (error) {
+        await connection.close();
+        throw error;
+      }
+    })().finally(() => { connecting = undefined; });
+    return connecting;
+  }
+
+  async function localClient() {
+    if (stopped) throw new Error("Quota resume plugin is stopping");
+    return client?.getConnectionState().status === "connected" ? client : connect();
+  }
+
+  const scheduler = startScheduler({
+    store,
+    log,
+    fetchAgent: async (agentId) => (await (await localClient()).fetchAgent({ agentId }))?.agent ?? null,
+    send: async (agentId) => {
+      const { resumePrompt } = await readSettings();
+      const connection = await localClient();
+      const messageId = randomUUID();
+      const receipt = await connection.sendAgentMessage(agentId, resumePrompt, {
+        messageId,
+        activeTurnBehavior: "queue",
+      });
+      if (receipt.deliveryStatus === "queued") {
+        await connection.withdrawAgentQueueItem(agentId, receipt.messageId ?? messageId);
+        return false;
+      }
+      return true;
+    },
+  });
+
+  const unhook = [
+    server.addHook("agent.turn.before", async ({ agent }) => {
+      inspections.delete(agent.id);
+      scheduler.cancelScheduled(agent.id);
+    }),
+    server.addHook("agent.archive.after", async ({ agent }) => {
+      inspections.delete(agent.id);
+      scheduler.cancel(agent.id);
+    }),
+    server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+      const inspection = {};
+      inspections.set(agent.id, inspection);
+      try {
+        const values = await readSettings();
+        if (agent.parentAgentId && !values.includeSubagents) return;
+
+        const timeline = turnId === null ? null : await paseo.agents.ref(agent.id).timeline
+          .refetch({ direction: "tail", limit: 1, wholeTurns: true })
+          .catch(() => null);
+        const activeTurn = timeline?.agent?.activeTurn;
+        if (activeTurn && activeTurn.turnId !== turnId) return;
+        const entries = timeline?.entries.filter((entry) => entry.turnId === turnId) ?? [];
+        const detection = classifyQuota(outcome, entries.map((entry) => entry.item));
+        if (inspections.get(agent.id) !== inspection) return;
+        const previous = store.get(agent.id);
+        if (!detection) {
+          if (previous?.phase === "sent") scheduler.cancel(agent.id);
+          return;
+        }
+
+        log(`Detected quota stop for ${agent.id} (${agent.provider}), payload kind ${detection.kind}, outcome ${outcome.kind}.`);
+        const attempts = previous?.phase === "sent" ? previous.attempts + 1 : previous?.attempts ?? 0;
+        const usage = await localClient().then((connection) => connection.listUsageReports({ agentId: agent.id }))
+          .then(({ reports }) => reports.flatMap(({ report }) => report.status === "available" ? report.windows : []))
+          .catch(() => []);
+        if (inspections.get(agent.id) !== inspection) return;
+
+        scheduler.schedule({
+          agentId: agent.id,
+          provider: agent.provider,
+          ...resolveResetAt(agent.provider, timeline?.agent?.model ?? null, detection.reason, usage, Date.now(), attempts),
+          reason: detection.reason,
+          attempts,
+        }, values.maxWaitHours);
+      } finally {
+        if (inspections.get(agent.id) === inspection) inspections.delete(agent.id);
+      }
+    }),
+  ];
+
+  return async () => {
+    stopped = true;
+    inspections.clear();
+    for (const stop of unhook) stop();
+    scheduler.stop();
+    await client?.close();
+  };
+};
+
 export default contribute;

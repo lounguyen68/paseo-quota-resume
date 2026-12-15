@@ -20,7 +20,14 @@ test("classifies provider messages recorded in the Paseo database and Codex logs
     });
   }
   assert.equal(classifyQuota({ kind: "completed" }, [{ type: "user_message", text: session }]), null);
-  assert.equal(classifyQuota({ kind: "failed", error: { message: "Connection reset" } }, []), null);
+  assert.equal(classifyQuota({ kind: "completed" }, []), null);
+});
+
+test("keeps the reset from the timeline when the outcome only reports a rate limit", () => {
+  assert.deepEqual(classifyQuota(
+    { kind: "failed", error: { message: rateLimit } },
+    [{ type: "assistant_message", text: fiveHour }],
+  ), { kind: "assistant_message", reason: fiveHour });
 });
 
 const now = Date.parse("2026-12-14T16:00:00Z");
