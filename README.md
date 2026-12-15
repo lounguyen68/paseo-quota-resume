@@ -1,0 +1,55 @@
+# Paseo Quota Resume
+
+Paseo Quota Resume sends a follow-up prompt to the same agent after a provider quota stop. It keeps one pending resume per agent and restores pending resumes when the plugin starts.
+
+## Install from this directory
+
+1. Use Paseo 0.21.3 or later. Run `npm ci` in this checkout so Paseo can compile the server entry.
+2. Set `"pluginsEnabled": true` in `~/.paseo/config.json`. Add the entry below to the existing `plugins` object. Replace the path with the absolute path to this checkout.
+
+   ```json
+   {
+     "pluginsEnabled": true,
+     "plugins": {
+       "paseo-quota-resume": {
+         "source": "directory",
+         "path": "/absolute/path/to/paseo-quota-resume",
+         "enabled": true
+       }
+     }
+   }
+   ```
+
+3. Start Paseo with the updated configuration. Look for `[paseo-quota-resume]` in the plugin logs after a quota stop.
+
+## Settings
+
+The plugin registers host settings with Paseo. Defaults apply when the settings file is absent. To customize them, set `values` in `~/.paseo/plugin-settings/paseo-quota-resume/paseo-quota-resume.json`. Use the equivalent location under `PASEO_HOME` if you configured one.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `includeSubagents` | `false` | Include agents with a parent when true. |
+| `maxWaitHours` | `24` | Skip a reset that falls beyond this many hours, including the buffer. |
+| `resumePrompt` | `Your usage limit has reset. Continue the task you were working on from where you stopped.` | Send this text to the agent when its timer fires. |
+
+```json
+{
+  "version": 1,
+  "values": {
+    "includeSubagents": false,
+    "maxWaitHours": 24
+  }
+}
+```
+
+## Behavior and limits
+
+- The plugin checks failed outcomes and recent items from the finished turn. It looks up usage by agent ID through the daemon, which resolves the provider account. If a suitable usage window is unavailable, the plugin reads the reset from the message or backs off for 15, 60, then 180 minutes. It adds 90 seconds to each delay.
+- The plugin recognizes observed Claude, Codex, OpenCode, and Antigravity messages. A provider can change its wording or report a limit that requires manual action, such as buying credits. The plugin stops after three automatic resumes that hit quota.
+- Resuming manually or archiving the agent clears its scheduled resume. The timer also checks that the agent still exists, uses the original provider, and has no turn running or about to start. Resumes that become due together are staggered by 30 seconds.
+- State lives at `~/.paseo/plugin-data/paseo-quota-resume/state.json` under the daemon's Paseo home. The plugin uses the daemon's local endpoint and local credential to fetch and resume agents when no hook is active.
+- The plugin marks an entry as sent before sending its prompt. The next turn outcome clears the entry or schedules the next attempt. Restarting Paseo does not replay sent entries. If the process exits before delivery or the send fails, you may need to resume manually.
+
+## Verify a checkout
+
+With Node.js 22 or newer, run `npm run typecheck` and `npm test`.
