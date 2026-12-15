@@ -127,3 +127,21 @@ test("reads Codex's try-again time in the local zone when usage has no exhausted
     resetAt: "2026-12-14T03:16:30.000Z", source: "backoff",
   });
 });
+
+// OpenCode 2.5.1: packages/core/src/session/to-session-error.ts at v2.5.1, also printed by `opencode run`.
+const openCodeFree = "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.";
+const openCodeGo = "OpenCode Go usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going.";
+
+test("classifies OpenCode free and Go usage-limit messages", () => {
+  for (const message of [openCodeFree, openCodeGo]) {
+    assert.deepEqual(classifyQuota({ kind: "failed", error: { message } }, []), {
+      kind: "outcome.failed", reason: message,
+    });
+    const timeline = [{ type: "assistant_message", text: `[System Error] ${message}` }];
+    assert.deepEqual(classifyQuota({ kind: "completed" }, timeline), {
+      kind: "assistant_message", reason: timeline[0].text,
+    });
+  }
+  const budget = "Workspace usage limit reached. Model use is paused until the limit resets.";
+  assert.equal(classifyQuota({ kind: "failed", error: { message: budget } }, []), null);
+});

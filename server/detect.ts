@@ -5,7 +5,7 @@ type Outcome = PluginHookEvents["agent.turn.after"]["outcome"];
 type Window = PaseoProviderUsageResult["providers"][number]["windows"][number];
 type TimelineItem = { type: string; text?: string; message?: string };
 
-const quotaMessage = /^(?:\[System Error\]\s*)?(?:You['’]ve hit your (?:(?:5-hour|session|weekly|monthly) limit|usage limit)\b|Rate limit exceeded\.|Your workspace is out of credits\.|(?:⚠\s*)?(?:Third-party|Individual) quota reached\.)/i;
+const quotaMessage = /^(?:\[System Error\]\s*)?(?:You['’]ve hit your (?:(?:5-hour|session|weekly|monthly) limit|usage limit)\b|Rate limit exceeded\.|Free usage limit reached\.|OpenCode Go (?:[\w -]+ )?usage limit reached\.|Your workspace is out of credits\.|(?:⚠\s*)?(?:Third-party|Individual) quota reached\.)/i;
 const resetHint = /\bresets\s|\btry again at\s/i;
 
 export function classifyQuota(outcome: Outcome, timeline: readonly TimelineItem[]) {
