@@ -1,0 +1,24 @@
+{
+  "name": "paseo-quota-resume",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Resumes Paseo agents after provider quota resets.",
+  "files": [
+    "paseo-plugin.json",
+    "index.server.ts",
+    "server/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.21.3",
+    "@getpaseo/plugin": "0.21.3",
+    "@getpaseo/protocol": "0.21.3",
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3",
+    "zod": "4.6.7"
+  }
+}

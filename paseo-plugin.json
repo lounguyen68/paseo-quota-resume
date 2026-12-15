@@ -1,0 +1,6 @@
+{
+  "id": "paseo-quota-resume",
+  "name": "Quota Resume",
+  "description": "Resumes Paseo agents after provider quota resets.",
+  "requirements": { "paseo": ">=0.21.3" }
+}
