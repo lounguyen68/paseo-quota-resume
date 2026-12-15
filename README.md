@@ -45,10 +45,24 @@ The plugin registers host settings with Paseo. Defaults apply when the settings 
 ## Behavior and limits
 
 - The plugin checks failed outcomes and recent items from the finished turn. It looks up usage by agent ID through the daemon, which resolves the provider account. If a suitable usage window is unavailable, the plugin reads the reset from the message or backs off for 15, 60, then 180 minutes. It adds 90 seconds to each delay.
-- The plugin recognizes observed Claude, Codex, OpenCode, and Antigravity messages. A provider can change its wording or report a limit that requires manual action, such as buying credits. The plugin stops after three automatic resumes that hit quota.
+- The plugin recognizes the provider messages listed under [Detected messages](#detected-messages). A provider can change its wording or report a limit that requires manual action, such as buying credits. The plugin stops after three automatic resumes that hit quota.
 - Resuming manually or archiving the agent clears its scheduled resume. The timer also checks that the agent still exists, uses the original provider, and has no turn running or about to start. Resumes that become due together are staggered by 30 seconds.
 - State lives at `~/.paseo/plugin-data/paseo-quota-resume/state.json` under the daemon's Paseo home. If that file cannot be parsed or fails validation, the plugin renames it to `state.json.corrupt-<timestamp>`, logs the new path once, and starts with no pending resumes. The plugin uses the daemon's local endpoint and local credential to fetch and resume agents when no hook is active.
 - The plugin marks an entry as sent before sending its prompt. The next turn outcome clears the entry or schedules the next attempt. Restarting Paseo does not replay sent entries. If the process exits before delivery or the send fails, you may need to resume manually.
+
+## Detected messages
+
+A message counts as a quota stop when it starts with one of these phrases, with or without Paseo's `[System Error]` prefix. The plugin checks the failed outcome and the assistant, error, and notification items from the last turn. A reply that mentions a limit later in its text does not count.
+
+| Provider | Message start | Reset source after usage |
+| --- | --- | --- |
+| Claude | `You've hit your 5-hour limit`, `session limit`, `weekly limit`, or `monthly limit` | `resets 4:30am (Asia/Saigon)` |
+| Codex 0.177.4 | `You’ve hit your usage limit` (curly apostrophe), including `… for <model>. Switch to another model now` | `Try again at 3:15 PM.` or `Try again at Dec 16th, 2026 3:15 PM.`, read in the daemon's local time zone |
+| Codex | `Your workspace is out of credits.` | backoff |
+| OpenCode | `Rate limit exceeded.` | backoff |
+| Antigravity | `⚠ Third-party quota reached.` or `⚠ Individual quota reached.` | `Resets in 2h57m49s.` |
+
+Codex takes the reset from the exhausted `five_hour` or `weekly` usage window first. Codex prints its retry time without a zone, so the plugin assumes Codex runs on the same machine and zone as the Paseo daemon. A message that says `try again later` uses the backoff.
 
 ## Verify a checkout
 

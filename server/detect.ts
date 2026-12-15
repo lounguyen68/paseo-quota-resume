@@ -5,8 +5,8 @@ type Outcome = PluginHookEvents["agent.turn.after"]["outcome"];
 type Window = PaseoProviderUsageResult["providers"][number]["windows"][number];
 type TimelineItem = { type: string; text?: string; message?: string };
 
-const quotaMessage = /^(?:\[System Error\]\s*)?(?:You've hit your (?:5-hour|session|weekly|monthly) limit\b|Rate limit exceeded\.|Your workspace is out of credits\.|(?:⚠\s*)?(?:Third-party|Individual) quota reached\.)/i;
-const resetHint = /\bresets\s/i;
+const quotaMessage = /^(?:\[System Error\]\s*)?(?:You['’]ve hit your (?:(?:5-hour|session|weekly|monthly) limit|usage limit)\b|Rate limit exceeded\.|Your workspace is out of credits\.|(?:⚠\s*)?(?:Third-party|Individual) quota reached\.)/i;
+const resetHint = /\bresets\s|\btry again at\s/i;
 
 export function classifyQuota(outcome: Outcome, timeline: readonly TimelineItem[]) {
   let detected = outcome.kind === "failed" && quotaMessage.test(outcome.error.message.trim())
@@ -30,42 +30,75 @@ export function classifyQuota(outcome: Outcome, timeline: readonly TimelineItem[
 const minute = 60_000;
 const day = 24 * 60 * minute;
 
-function wallClockReset(message: string, now: number): number | undefined {
-  const match = message.match(/\bresets\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i);
-  if (!match) return;
-  const [, hours, minutes = "0", period, zone] = match;
-  const hour = Number(hours);
-  const minuteOfHour = Number(minutes);
-  if (hour < 1 || hour > 12 || minuteOfHour > 59) return;
+const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
-  let format: Intl.DateTimeFormat;
+function zoneFormat(zone?: string) {
   try {
-    format = new Intl.DateTimeFormat("en-GB", {
+    const format = new Intl.DateTimeFormat("en-GB", {
       timeZone: zone,
       year: "numeric", month: "2-digit", day: "2-digit",
       hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
     });
+    // Wall-clock time in the zone, encoded as if it were UTC.
+    return (instant: number) => {
+      const parts = Object.fromEntries(format.formatToParts(instant).map(({ type, value }) => [type, Number(value)]));
+      return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+    };
   } catch {
     return;
   }
+}
 
-  const asLocalTimestamp = (instant: number) => {
-    const parts = Object.fromEntries(format.formatToParts(instant).map(({ type, value }) => [type, Number(value)]));
-    return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
-  };
+// Instants whose wall-clock time is `target`. Test both offsets around a clock change. A skipped local time has no match.
+function instantsAt(asLocal: (instant: number) => number, target: number) {
+  return [-day, 0, day]
+    .map((delta) => target - (asLocal(target + delta) - (target + delta)))
+    .filter((time) => asLocal(time) === target);
+}
 
-  const localMidnight = Math.floor(asLocalTimestamp(now) / day) * day;
-  const localHour = hour % 12 + (period.toLowerCase() === "pm" ? 12 : 0);
-  // Test both offsets around a clock change. A skipped local time has no match.
+function hour24(hours: string, period: string) {
+  return Number(hours) % 12 + (period.toLowerCase() === "pm" ? 12 : 0);
+}
+
+// Claude: "resets 4:30am (Asia/Saigon)", the next such time in that zone.
+function wallClockReset(message: string, now: number): number | undefined {
+  const match = message.match(/\bresets\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)/i);
+  if (!match) return;
+  const [, hours, minutes = "0", period, zone] = match;
+  const minuteOfHour = Number(minutes);
+  if (Number(hours) < 1 || Number(hours) > 12 || minuteOfHour > 59) return;
+  const asLocal = zoneFormat(zone);
+  if (!asLocal) return;
+
+  const localMidnight = Math.floor(asLocal(now) / day) * day;
   for (let daysAhead = 0; daysAhead <= 2; daysAhead++) {
-    const target = localMidnight + daysAhead * day + (localHour * 60 + minuteOfHour) * minute;
-    const candidates = [-day, 0, day].map((delta) => {
-      const sample = target + delta;
-      return target - (asLocalTimestamp(sample) - sample);
-    });
-    const next = candidates.filter((time) => time > now && asLocalTimestamp(time) === target);
+    const target = localMidnight + daysAhead * day + (hour24(hours, period) * 60 + minuteOfHour) * minute;
+    const next = instantsAt(asLocal, target).filter((time) => time > now);
     if (next.length) return Math.min(...next);
   }
+}
+
+// Codex: "try again at 3:15 PM." for today or "try again at Dec 16th, 2026 3:15 PM.", in the machine's local zone.
+function retryAtReset(message: string, now: number): number | undefined {
+  const match = message.match(
+    /\btry again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) (am|pm)\./i,
+  );
+  if (!match) return;
+  const [, month, date, year, hours, minutes, period] = match;
+  if (Number(hours) < 1 || Number(hours) > 12 || Number(minutes) > 59) return;
+  const asLocal = zoneFormat();
+  if (!asLocal) return;
+
+  const time = (hour24(hours, period) * 60 + Number(minutes)) * minute;
+  let localDay = Math.floor(asLocal(now) / day) * day;
+  if (month) {
+    const monthIndex = months.indexOf(month.toLowerCase());
+    if (monthIndex < 0) return;
+    localDay = Date.UTC(Number(year), monthIndex, Number(date));
+    if (new Date(localDay).getUTCDate() !== Number(date)) return;
+  }
+  const instants = instantsAt(asLocal, localDay + time);
+  return instants.length ? Math.min(...instants) : undefined;
 }
 
 function messageReset(message: string, now: number) {
@@ -76,7 +109,7 @@ function messageReset(message: string, now: number) {
       + Number(minutes) * minute + Number(seconds) * 1000;
     if (Number.isFinite(new Date(reset + 90_000).getTime())) return reset;
   }
-  return wallClockReset(message, now);
+  return wallClockReset(message, now) ?? retryAtReset(message, now);
 }
 
 export function resolveResetAt(

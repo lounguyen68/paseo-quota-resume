@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyQuota, resolveResetAt } from "../server/detect.ts";
 
+// Codex formats its retry time in the local zone of the machine running it.
+process.env.TZ = "Asia/Saigon";
+
 const fiveHour = "[System Error] You've hit your 5-hour limit · resets 4:30am (Asia/Saigon)";
 const weekly = "You've hit your weekly limit · resets 8am (Asia/Saigon)";
 const session = "You've hit your session limit · resets 2:30am (Asia/Saigon)";
@@ -77,4 +80,50 @@ test("parses Antigravity's relative reset and backs off when a message has no re
     { resetAt: "2026-12-14T17:01:30.000Z", source: "backoff" },
     { resetAt: "2026-12-14T19:01:30.000Z", source: "backoff" },
   ]);
+});
+
+// Codex 0.177.4 templates: codex-rs/protocol/src/error.rs and error_tests.rs at rust-v0.177.4.
+const codexPlus = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:15 PM.";
+const codexTeam = "You’ve hit your usage limit. To get more access now, send a request to your admin or try again at Dec 16th, 2026 3:15 AM.";
+const codexDefault = "You’ve hit your usage limit. Try again at 3:15 PM.";
+const codexFree = "You’ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again later.";
+const codexModel = "You’ve hit your usage limit for codex_other. Switch to another model now, or try again at 3:15 PM.";
+
+test("classifies Codex usage-limit messages", () => {
+  for (const message of [codexPlus, codexTeam, codexDefault, codexFree, codexModel]) {
+    assert.deepEqual(classifyQuota({ kind: "failed", error: { message } }, []), {
+      kind: "outcome.failed", reason: message,
+    });
+    const timeline = [{ type: "assistant_message", text: `[System Error] ${message}` }];
+    assert.deepEqual(classifyQuota({ kind: "completed" }, timeline), {
+      kind: "assistant_message", reason: timeline[0].text,
+    });
+  }
+});
+
+test("takes Codex's reset from the exhausted usage window", () => {
+  const codexWindows = [
+    { id: "five_hour", label: "5-hour", usedPct: 100, resetsAt: "2026-12-14T18:00:00Z" },
+    { id: "weekly", label: "Weekly", usedPct: 62, resetsAt: "2026-12-18T03:00:00Z" },
+  ];
+  assert.deepEqual(resolveResetAt("codex", "gpt-6-sol", codexPlus, codexWindows, now), {
+    resetAt: "2026-12-14T18:01:30.000Z", source: "usage",
+  });
+  const bothSpent = codexWindows.map((window) => ({ ...window, usedPct: 100 }));
+  assert.deepEqual(resolveResetAt("codex", "gpt-6-sol", codexPlus, bothSpent, now), {
+    resetAt: "2026-12-18T03:01:30.000Z", source: "usage",
+  });
+});
+
+test("reads Codex's try-again time in the local zone when usage has no exhausted window", () => {
+  const morning = Date.parse("2026-12-14T03:00:00Z");
+  assert.deepEqual(resolveResetAt("codex", null, codexPlus, [], morning), {
+    resetAt: "2026-12-14T08:16:30.000Z", source: "message",
+  });
+  assert.deepEqual(resolveResetAt("codex", null, codexTeam, [], morning), {
+    resetAt: "2026-12-15T20:16:30.000Z", source: "message",
+  });
+  assert.deepEqual(resolveResetAt("codex", null, codexFree, [], morning), {
+    resetAt: "2026-12-14T03:16:30.000Z", source: "backoff",
+  });
 });
