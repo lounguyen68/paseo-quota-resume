@@ -27,9 +27,9 @@ const settingsDefinition = defineSettings({
 
 const contribute: PluginServerContribution = (server) => {
   const home = process.env.PASEO_HOME ?? join(homedir(), ".paseo");
-  const store = openStore(join(home, "plugin-data", id, "state.json"));
-  const settings = server.registerSettings(settingsDefinition);
   const log = (message: string) => console.info(`[${id}] ${message}`);
+  const store = openStore(join(home, "plugin-data", id, "state.json"), log);
+  const settings = server.registerSettings(settingsDefinition);
   const inspections = new Map<string, object>();
   let client: ReturnType<typeof createHostClient> | undefined;
   let connecting: Promise<NonNullable<typeof client>> | undefined;

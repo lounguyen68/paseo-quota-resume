@@ -16,16 +16,30 @@ const pendingResume = z.strictObject({
 export type PendingResume = z.infer<typeof pendingResume>;
 export type State = Record<string, PendingResume>;
 
-export function openStore(file: string) {
+function parseState(text: string): State {
+  const stored = z.record(z.string(), pendingResume).parse(JSON.parse(text));
+  if (Object.entries(stored).some(([id, entry]) => id !== entry.agentId)) {
+    throw new Error("Quota resume state contains a mismatched agent ID");
+  }
+  return stored;
+}
+
+export function openStore(file: string, log: (message: string) => void) {
   let state: State = {};
+  let text: string | undefined;
   try {
-    const stored = z.record(z.string(), pendingResume).parse(JSON.parse(readFileSync(file, "utf8")));
-    if (Object.entries(stored).some(([id, entry]) => id !== entry.agentId)) {
-      throw new Error("Quota resume state contains a mismatched agent ID");
-    }
-    state = stored;
+    text = readFileSync(file, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (text !== undefined) {
+    try {
+      state = parseState(text);
+    } catch (error) {
+      const aside = `${file}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+      renameSync(file, aside);
+      log(`Moved unreadable state to ${aside} and started empty: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   function write(next: State) {

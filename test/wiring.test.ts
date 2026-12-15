@@ -22,7 +22,7 @@ test("a resumed turn reconciles sent state without a provider message ID", async
   });
 
   const file = join(home, "plugin-data", "paseo-quota-resume", "state.json");
-  const initial = openStore(file);
+  const initial = openStore(file, assert.fail);
   for (const [agentId, attempts] of [["retry", 0], ["cap", 2], ["success", 0]] as const) {
     initial.put({
       agentId, provider: "opencode", resetAt: new Date().toISOString(),
@@ -55,13 +55,13 @@ test("a resumed turn reconciles sent state without a provider message ID", async
         cwd: home, title: null, background: false, metadata: {},
       };
       await before({ agent, turnId: null });
-      assert.equal(openStore(file).get(id)?.phase, "sent");
+      assert.equal(openStore(file, assert.fail).get(id)?.phase, "sent");
       const outcome: After["outcome"] = id === "success"
         ? { kind: "completed" }
         : { kind: "failed", error: { message: reason } };
       await after({ agent, turnId: null, outcome }, context);
     }
-    const entries = openStore(file).entries();
+    const entries = openStore(file, assert.fail).entries();
     assert.equal(entries.length, 1);
     assert.equal(entries[0].agentId, "retry");
     assert.equal(entries[0].phase, "scheduled");

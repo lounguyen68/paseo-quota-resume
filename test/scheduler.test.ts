@@ -22,7 +22,7 @@ function setup(t: TestContext) {
   const logs: string[] = [];
   const start = (archived = new Set<string>(), running = new Set<string>()) => {
     const scheduler = startScheduler({
-      store: openStore(file),
+      store: openStore(file, assert.fail),
       fetchAgent: async (id) => ({
         provider: "opencode", status: running.has(id) ? "running" : "idle",
         archivedAt: archived.has(id) ? new Date(now).toISOString() : null,
@@ -41,7 +41,7 @@ test("overwriting an agent's schedule leaves one durable resume", async (t) => {
   const scheduler = start();
   scheduler.schedule(entry("agent", 1_000), 24);
   scheduler.schedule(entry("agent", 2_000), 24);
-  assert.deepEqual(openStore(file).entries(), [entry("agent", 2_000)]);
+  assert.deepEqual(openStore(file, assert.fail).entries(), [entry("agent", 2_000)]);
 
   t.mock.timers.tick(1_000);
   await Promise.resolve();
@@ -49,7 +49,7 @@ test("overwriting an agent's schedule leaves one durable resume", async (t) => {
   t.mock.timers.tick(1_000);
   await Promise.resolve();
   assert.deepEqual(sent, ["agent"]);
-  assert.deepEqual(openStore(file).entries(), [{ ...entry("agent", 2_000), phase: "sent" }]);
+  assert.deepEqual(openStore(file, assert.fail).entries(), [{ ...entry("agent", 2_000), phase: "sent" }]);
   scheduler.stop();
   start();
   t.mock.timers.tick(60_000);
@@ -79,7 +79,7 @@ test("restart re-arms future entries and staggers past-due entries", async (t) =
   t.mock.timers.tick(55_000);
   await Promise.resolve();
   assert.equal(sent[2], "future");
-  assert.deepEqual(openStore(file).entries().map((entry) => entry.phase), ["sent", "sent", "sent"]);
+  assert.deepEqual(openStore(file, assert.fail).entries().map((entry) => entry.phase), ["sent", "sent", "sent"]);
 });
 
 test("drops archived, running, and manually resumed agents", async (t) => {
@@ -91,7 +91,7 @@ test("drops archived, running, and manually resumed agents", async (t) => {
   t.mock.timers.tick(1_000);
   await Promise.resolve();
   assert.deepEqual(sent, []);
-  assert.deepEqual(openStore(file).entries(), []);
+  assert.deepEqual(openStore(file, assert.fail).entries(), []);
 });
 
 test("skips waits beyond 24 hours and stops after the third resume hits quota", async (t) => {
@@ -105,7 +105,7 @@ test("skips waits beyond 24 hours and stops after the third resume hits quota", 
   scheduler.schedule(entry("agent", 2_000, 3), 24);
   assert.match(logs[0], /exceeds the 24-hour wait limit/);
   assert.match(logs[1], /All 3 resume attempts/);
-  assert.deepEqual(openStore(file).entries(), []);
+  assert.deepEqual(openStore(file, assert.fail).entries(), []);
 });
 
 test("chunks delays above the Node timer cap", async (t) => {
