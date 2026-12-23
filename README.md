@@ -4,7 +4,7 @@ Paseo Quota Resume sends a follow-up prompt to the same agent after a provider q
 
 ## Install from this directory
 
-1. Use Paseo 0.21.3 or later. Run `npm ci` in this checkout so Paseo can compile the server entry.
+1. Use Paseo 0.21.3 or later. Run `npm ci` in this checkout so Paseo can compile the client and server entries.
 2. Set `"pluginsEnabled": true` in `~/.paseo/config.json`. Add the entry below to the existing `plugins` object. Replace the path with the absolute path to this checkout.
 
    ```json
@@ -21,6 +21,12 @@ Paseo Quota Resume sends a follow-up prompt to the same agent after a provider q
    ```
 
 3. Start Paseo with the updated configuration. Look for `[paseo-quota-resume]` in the plugin logs after a quota stop.
+
+## Sidebar
+
+Look under the workspace name for a clock and **Resume in 12m**. When several agents are waiting, **2 waiting · 12m** shows the time until the next attempt. **Resume pending** means the scheduled time has arrived and the agent is still waiting. The badge disappears when no scheduled resumes remain.
+
+Use **Show → Quota Resume** in the sidebar to toggle the badge. Hiding it leaves timers running.
 
 ## Settings
 
@@ -47,7 +53,7 @@ The plugin registers host settings with Paseo. Defaults apply when the settings 
 - The plugin checks failed outcomes and the items that end the finished turn. It looks up usage by agent ID through the daemon, which resolves the provider account. If a suitable usage window is unavailable, the plugin reads the reset from the message or backs off for 15, 60, then 180 minutes. It adds 90 seconds to each delay.
 - The plugin recognizes the provider messages listed under [Detected messages](#detected-messages). A provider can change its wording or report a limit that requires manual action, such as buying credits. The plugin stops after three automatic resumes that hit quota.
 - Resuming manually or archiving the agent clears its scheduled resume. The timer also checks that the agent still exists, uses the original provider, and has no turn running or about to start. Resumes that become due together are staggered by 30 seconds.
-- State lives at `~/.paseo/plugin-data/paseo-quota-resume/state.json` under the daemon's Paseo home. If that file cannot be parsed or fails validation, the plugin renames it to `state.json.corrupt-<timestamp>`, logs the new path once, and starts with no pending resumes. The plugin uses the daemon's local endpoint and local credential to fetch and resume agents when no hook is active.
+- State lives at `~/.paseo/plugin-data/paseo-quota-resume/state.json` under the daemon's Paseo home. If that file cannot be parsed or fails validation, the plugin renames it to `state.json.corrupt-<timestamp>`, logs the new path once, and starts with no pending resumes. The plugin connects through the daemon's owner socket when available. Older hosts use the local listener and local credential.
 - The plugin marks an entry as sent before sending its prompt. The next turn outcome clears the entry or schedules the next attempt. Restarting Paseo does not replay sent entries. If the process exits before delivery or the send fails, you may need to resume manually.
 
 ## Detected messages

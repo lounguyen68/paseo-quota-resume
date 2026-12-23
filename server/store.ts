@@ -26,6 +26,7 @@ function parseState(text: string): State {
 
 export function openStore(file: string, log: (message: string) => void) {
   let state: State = {};
+  const listeners = new Set<() => void>();
   let text: string | undefined;
   try {
     text = readFileSync(file, "utf8");
@@ -52,9 +53,14 @@ export function openStore(file: string, log: (message: string) => void) {
       rmSync(temp, { force: true });
     }
     state = next;
+    for (const listener of listeners) listener();
   }
 
   return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
     get: (id: string) => Object.hasOwn(state, id) ? state[id] : undefined,
     entries: () => Object.values(state),
     put: (entry: PendingResume) => write({ ...state, [entry.agentId]: entry }),

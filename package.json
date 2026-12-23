@@ -6,7 +6,10 @@
   "description": "Resumes Paseo agents after provider quota resets.",
   "files": [
     "paseo-plugin.json",
+    "index.client.tsx",
     "index.server.ts",
+    "client/",
+    "shared/",
     "server/"
   ],
   "scripts": {
@@ -18,6 +21,8 @@
     "@getpaseo/plugin": "0.21.3",
     "@getpaseo/protocol": "0.21.3",
     "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "react": "19.3.1",
     "typescript": "5.9.3",
     "zod": "4.6.7"
   }

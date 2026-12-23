@@ -2,6 +2,7 @@
   "compilerOptions": {
     "target": "ES2023",
     "module": "NodeNext",
+    "jsx": "react-jsx",
     "strict": true,
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
@@ -10,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["index.server.ts", "server/**/*.ts", "test/**/*.ts"]
+  "include": ["index.client.tsx", "index.server.ts", "client/**/*.ts", "shared/**/*.ts", "server/**/*.ts", "test/**/*.ts"]
 }

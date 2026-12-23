@@ -6,6 +6,7 @@ import test from "node:test";
 import type { PluginHookContext, PluginHookEvents, PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server.ts";
 import { openStore } from "../server/store.ts";
+import { scheduledResumes, type Schedule } from "../shared/schedule.ts";
 
 type After = PluginHookEvents["agent.turn.after"];
 type Before = PluginHookEvents["agent.turn.before"];
@@ -32,7 +33,13 @@ test("a resumed turn reconciles sent state without a provider message ID", async
 
   let before!: (event: Before) => Promise<void>;
   let after!: (event: After, context: PluginHookContext) => Promise<void>;
+  const updates: Schedule[] = [];
+  let unsubscribe!: () => void;
   const server = {
+    handle(contract: unknown, handler: (input: object, context: { push(entries: Schedule): Promise<void> }) => () => void) {
+      assert.equal(contract, scheduledResumes);
+      unsubscribe = handler({}, { async push(entries) { updates.push(entries); } });
+    },
     registerSettings: () => ({
       read: async () => ({
         status: "ready",
@@ -48,6 +55,7 @@ test("a resumed turn reconciles sent state without a provider message ID", async
 
   const cleanup = contribute(server);
   try {
+    assert.deepEqual(updates, [[]], "sent entries are hidden on startup");
     const context = {} as PluginHookContext;
     for (const id of ["retry", "cap", "success"]) {
       const agent: After["agent"] = {
@@ -66,7 +74,14 @@ test("a resumed turn reconciles sent state without a provider message ID", async
     assert.equal(entries[0].agentId, "retry");
     assert.equal(entries[0].phase, "scheduled");
     assert.equal(entries[0].attempts, 1);
+    assert.deepEqual(updates.at(-1), [{ agentId: "retry", resetAt: entries[0].resetAt }]);
+    await before({ agent: {
+      id: "retry", provider: "opencode", parentAgentId: null, workspaceId: null,
+      cwd: home, title: null, background: false, metadata: {},
+    }, turnId: null });
+    assert.deepEqual(updates.at(-1), [], "a manual turn clears the badge");
   } finally {
+    unsubscribe();
     await cleanup();
   }
 });

@@ -2,14 +2,15 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createHostClient, parseHostTarget } from "@getpaseo/client/node";
+import { createHostClient } from "@getpaseo/client/node";
 import { defineSettings } from "@getpaseo/plugin";
 import type { PluginServerContribution } from "@getpaseo/plugin/server";
-import { isLocalHostTarget } from "@getpaseo/protocol/host-target";
 import { z } from "zod";
 import { classifyQuota, resolveResetAt } from "./server/detect.ts";
+import { localEndpoint } from "./server/endpoint.ts";
 import { startScheduler } from "./server/scheduler.ts";
 import { openStore } from "./server/store.ts";
+import { scheduledResumes } from "./shared/schedule.ts";
 
 const id = "paseo-quota-resume";
 const settingsDefinition = defineSettings({
@@ -30,6 +31,16 @@ const contribute: PluginServerContribution = (server) => {
   const log = (message: string) => console.info(`[${id}] ${message}`);
   const store = openStore(join(home, "plugin-data", id, "state.json"), log);
   const settings = server.registerSettings(settingsDefinition);
+  server.handle(scheduledResumes, (_, { push }) => {
+    function publish() {
+      const entries = store.entries()
+        .filter((entry) => entry.phase === "scheduled")
+        .map(({ agentId, resetAt }) => ({ agentId, resetAt }));
+      void push(entries).catch((error) => log(`Schedule update failed: ${String(error)}`));
+    }
+    publish();
+    return store.subscribe(publish);
+  });
   const inspections = new Map<string, object>();
   let client: ReturnType<typeof createHostClient> | undefined;
   let connecting: Promise<NonNullable<typeof client>> | undefined;
@@ -44,19 +55,19 @@ const contribute: PluginServerContribution = (server) => {
   // Hooks receive a scoped API, but startup timers have no hook context.
   function connect() {
     connecting ??= (async () => {
-      const pid = z.object({ listen: z.string() }).parse(
+      const { address, needsCredential } = localEndpoint(
         JSON.parse(await readFile(join(home, "paseo.pid"), "utf8")),
       );
-      const listen = pid.listen.replace(/^0\.0\.0\.0:/, "127.0.0.1:").replace(/^\[::\]:/, "[::1]:");
-      if (!isLocalHostTarget(parseHostTarget(listen))) throw new Error("Paseo needs a local listener for quota resumes");
       await client?.close();
       if (stopped) throw new Error("Quota resume plugin is stopping");
-      const connection = createHostClient(listen, {
+      const connection = createHostClient(address, {
         clientId: `${id}-${randomUUID()}`,
         clientType: "cli",
         connectTimeoutMs: 5_000,
         reconnect: { enabled: false },
-        localCredential: async () => (await readFile(join(home, "local-credential"), "utf8")).trim(),
+        localCredential: needsCredential
+          ? async () => (await readFile(join(home, "local-credential"), "utf8")).trim()
+          : undefined,
       });
       client = connection;
       try {
