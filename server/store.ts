@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 
 const pendingResume = z.strictObject({
   agentId: z.string(),
+  workspaceId: z.string().nullable().optional(),
   provider: z.string(),
   resetAt: z.iso.datetime(),
   source: z.enum(["usage", "message", "backoff"]),
@@ -24,8 +25,32 @@ function parseState(text: string): State {
   return stored;
 }
 
+function save(file: string, value: unknown) {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600 });
+    renameSync(temp, file);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
 export function openStore(file: string, log: (message: string) => void) {
   let state: State = {};
+  // null disables a workspace. A timestamp excludes stops from before re-enabling.
+  const preferences = join(dirname(file), "workspaces.json");
+  let enabledSince: Record<string, number | null> = {};
+  try {
+    enabledSince = z.record(z.string(), z.number().nullable()).parse(JSON.parse(readFileSync(preferences, "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  function enabled(workspaceId?: string | null, at = Infinity) {
+    if (!workspaceId || !Object.hasOwn(enabledSince, workspaceId)) return true;
+    const since = enabledSince[workspaceId];
+    return since !== null && at >= since;
+  }
   const listeners = new Set<() => void>();
   let text: string | undefined;
   try {
@@ -44,19 +69,20 @@ export function openStore(file: string, log: (message: string) => void) {
   }
 
   function write(next: State) {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    const temp = `${file}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temp, JSON.stringify(next) + "\n", { flag: "wx", mode: 0o600 });
-      renameSync(temp, file);
-    } finally {
-      rmSync(temp, { force: true });
-    }
+    save(file, next);
     state = next;
     for (const listener of listeners) listener();
   }
 
   return {
+    enabled,
+    setEnabled(workspaceId: string, value: boolean) {
+      if (enabled(workspaceId) === value) return;
+      const next = { ...enabledSince, [workspaceId]: value ? Date.now() : null };
+      save(preferences, next);
+      enabledSince = next;
+      for (const listener of listeners) listener();
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

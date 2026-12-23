@@ -11,7 +11,7 @@ import { localEndpoint } from "./server/endpoint.ts";
 import { startRecovery } from "./server/recovery.ts";
 import { startScheduler } from "./server/scheduler.ts";
 import { openStore } from "./server/store.ts";
-import { scheduledResumes } from "./shared/schedule.ts";
+import { scheduledResumes, setWorkspaceEnabled, workspaceStatus } from "./shared/schedule.ts";
 
 const id = "paseo-quota-resume";
 const settingsDefinition = defineSettings({
@@ -35,7 +35,7 @@ const contribute: PluginServerContribution = (server) => {
   server.handle(scheduledResumes, (_, { push }) => {
     function publish() {
       const entries = store.entries()
-        .filter((entry) => entry.phase === "scheduled")
+        .filter((entry) => entry.phase === "scheduled" && store.enabled(entry.workspaceId))
         .map(({ agentId, resetAt }) => ({ agentId, resetAt }));
       void push(entries).catch((error) => log(`Schedule update failed: ${String(error)}`));
     }
@@ -91,9 +91,10 @@ const contribute: PluginServerContribution = (server) => {
     store,
     log,
     fetchAgent: async (agentId) => (await (await localClient()).fetchAgent({ agentId }))?.agent ?? null,
-    send: async (agentId) => {
+    send: async (agentId, workspaceId) => {
       const { resumePrompt } = await readSettings();
       const connection = await localClient();
+      if (stopped || !store.enabled(workspaceId)) return false;
       const messageId = randomUUID();
       const receipt = await connection.sendAgentMessage(agentId, resumePrompt, {
         messageId,
@@ -107,6 +108,18 @@ const contribute: PluginServerContribution = (server) => {
     },
   });
 
+  server.handle(workspaceStatus, ({ workspaceId }, { push }) => {
+    const publish = () => {
+      void push(store.enabled(workspaceId)).catch((error) => log(`Workspace update failed: ${String(error)}`));
+    };
+    publish();
+    return store.subscribe(publish);
+  });
+  server.handle(setWorkspaceEnabled, async ({ workspaceId, enabled }) => {
+    await scheduler.setWorkspaceEnabled(workspaceId, enabled);
+    return enabled;
+  });
+
   const unhook = [
     server.addHook("agent.turn.before", async ({ agent }) => {
       inspections.delete(agent.id);
@@ -117,6 +130,8 @@ const contribute: PluginServerContribution = (server) => {
       scheduler.cancel(agent.id);
     }),
     server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+      const endedAt = Date.now();
+      if (!store.enabled(agent.workspaceId)) return;
       const inspection = {};
       inspections.set(agent.id, inspection);
       try {
@@ -128,8 +143,9 @@ const contribute: PluginServerContribution = (server) => {
           .catch(() => null);
         const activeTurn = timeline?.agent?.activeTurn;
         if (activeTurn && activeTurn.turnId !== turnId) return;
+        const workspaceId = timeline?.agent?.workspaceId ?? agent.workspaceId;
         const detection = turnQuota(outcome, turnId, timeline?.entries ?? [], timeline?.agent?.lastUserMessageAt);
-        if (inspections.get(agent.id) !== inspection) return;
+        if (inspections.get(agent.id) !== inspection || !store.enabled(workspaceId, endedAt)) return;
         const previous = store.get(agent.id);
         if (!detection) {
           if (previous?.phase === "sent") scheduler.cancel(agent.id);
@@ -141,10 +157,11 @@ const contribute: PluginServerContribution = (server) => {
         const usage = await localClient().then((connection) => connection.listUsageReports({ agentId: agent.id }))
           .then(({ reports }) => reports.flatMap(({ report }) => report.status === "available" ? report.windows : []))
           .catch(() => []);
-        if (inspections.get(agent.id) !== inspection) return;
+        if (inspections.get(agent.id) !== inspection || !store.enabled(workspaceId, endedAt)) return;
 
         scheduler.schedule({
           agentId: agent.id,
+          workspaceId,
           provider: agent.provider,
           ...resolveResetAt(agent.provider, timeline?.agent?.model ?? null, detection.reason, usage, Date.now(), attempts),
           reason: detection.reason,

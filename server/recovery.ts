@@ -33,7 +33,7 @@ export function startRecovery({ localClient, readSettings, store, scheduler, ins
       for (const { agent } of entries) {
         if (stopped) return;
         const { id, updatedAt } = agent;
-        if (agent.archivedAt || agent.activeTurn || agent.nextTurnPending || Date.parse(updatedAt) < since
+        if (!store.enabled(agent.workspaceId) || agent.archivedAt || agent.activeTurn || agent.nextTurnPending || Date.parse(updatedAt) < since
           || (!includeSubagents && isDelegatedAgent(agent)) || store.get(id) || inspections.has(id)) continue;
         if (checked.get(id) === updatedAt) {
           next.set(id, updatedAt);
@@ -53,9 +53,11 @@ export function startRecovery({ localClient, readSettings, store, scheduler, ins
           next.set(id, updatedAt);
           const last = tail.entries.at(-1);
           if (!last || (current.lastUserMessageAt && Date.parse(current.lastUserMessageAt) > Date.parse(last.timestamp))) continue;
+          const workspaceId = current.workspaceId ?? agent.workspaceId;
+          if (!store.enabled(workspaceId, Date.parse(last.timestamp))) continue;
           const resume = recoverQuota(last, Date.now(), maxWaitHours);
           if (!resume) continue;
-          scheduler.schedule({ agentId: id, provider: agent.provider, ...resume, attempts: 0 }, maxWaitHours);
+          scheduler.schedule({ agentId: id, workspaceId, provider: agent.provider, ...resume, attempts: 0 }, maxWaitHours);
           log(`Recovered quota stop for ${id}, resume at ${resume.resetAt}.`);
         } catch (error) {
           if (!stopped) log(`Could not check quota for ${id}: ${String(error)}`);

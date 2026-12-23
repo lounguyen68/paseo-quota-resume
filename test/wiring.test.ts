@@ -6,7 +6,7 @@ import test from "node:test";
 import type { PluginHookContext, PluginHookEvents, PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server.ts";
 import { openStore } from "../server/store.ts";
-import { scheduledResumes, type Schedule } from "../shared/schedule.ts";
+import { scheduledResumes, setWorkspaceEnabled, workspaceStatus, type Schedule } from "../shared/schedule.ts";
 
 type After = PluginHookEvents["agent.turn.after"];
 type Before = PluginHookEvents["agent.turn.before"];
@@ -34,11 +34,20 @@ test("a resumed turn reconciles sent state without a provider message ID", async
   let before!: (event: Before) => Promise<void>;
   let after!: (event: After, context: PluginHookContext) => Promise<void>;
   const updates: Schedule[] = [];
+  const enabled: boolean[] = [];
+  let toggle!: (input: { workspaceId: string; enabled: boolean }) => Promise<boolean>;
+  let unsubscribeStatus!: () => void;
   let unsubscribe!: () => void;
   const server = {
-    handle(contract: unknown, handler: (input: object, context: { push(entries: Schedule): Promise<void> }) => () => void) {
-      assert.equal(contract, scheduledResumes);
-      unsubscribe = handler({}, { async push(entries) { updates.push(entries); } });
+    handle(contract: unknown, handler: (input: object, context: { push(entries: unknown): Promise<void> }) => () => void) {
+      if (contract === setWorkspaceEnabled) {
+        toggle = handler as unknown as typeof toggle;
+      } else if (contract === workspaceStatus) {
+        unsubscribeStatus = handler({ workspaceId: "A" }, { async push(value) { enabled.push(workspaceStatus.event.parse(value)); } });
+      } else {
+        assert.equal(contract, scheduledResumes);
+        unsubscribe = handler({}, { async push(entries) { updates.push(scheduledResumes.event.parse(entries)); } });
+      }
     },
     registerSettings: () => ({
       read: async () => ({
@@ -84,7 +93,24 @@ test("a resumed turn reconciles sent state without a provider message ID", async
       cwd: home, title: null, background: false, metadata: {},
     }, turnId: null });
     assert.deepEqual(updates.at(-1), [], "a manual turn clears the badge");
+    const agent: After["agent"] = {
+      id: "workspace-agent", provider: "opencode", parentAgentId: null, workspaceId: "A",
+      cwd: home, title: null, background: false, metadata: {},
+    };
+    const stop: After = { agent, turnId: null, outcome: { kind: "failed", error: { message: reason } } };
+    await after(stop, context);
+    assert.equal(enabled.at(-1), true);
+    assert.equal(updates.at(-1)?.length, 1);
+    await toggle({ workspaceId: "A", enabled: false });
+    assert.equal(enabled.at(-1), false);
+    assert.deepEqual(updates.at(-1), [], "turning off removes the badge");
+    await after(stop, context);
+    assert.equal(openStore(file, assert.fail).get(agent.id), undefined, "disabled hooks ignore quota errors");
+    await toggle({ workspaceId: "A", enabled: true });
+    assert.equal(enabled.at(-1), true);
+    assert.deepEqual(updates.at(-1), [], "re-enabling does not reschedule a canceled resume");
   } finally {
+    unsubscribeStatus();
     unsubscribe();
     await cleanup();
   }

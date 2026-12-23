@@ -5,11 +5,11 @@ const maxTimerDelay = 2 ** 31 - 1;
 const spacing = 30_000;
 const maxAttempts = 3;
 
-type Agent = Pick<PaseoAgent, "provider" | "status" | "archivedAt" | "activeTurn" | "nextTurnPending">;
+type Agent = Pick<PaseoAgent, "provider" | "status" | "archivedAt" | "activeTurn" | "nextTurnPending" | "workspaceId">;
 type SchedulerOptions = {
   store: ReturnType<typeof openStore>;
   fetchAgent: (id: string) => Promise<Agent | null>;
-  send: (id: string) => Promise<boolean>;
+  send: (id: string, workspaceId?: string | null) => Promise<boolean>;
   log: (message: string) => void;
 };
 
@@ -52,7 +52,7 @@ export function startScheduler({ store, fetchAgent, send, log }: SchedulerOption
       const agent = await fetchAgent(entry.agentId);
       if (!isPending(entry)) return;
       if (!agent || agent.archivedAt || agent.status === "running" || agent.activeTurn
-        || agent.nextTurnPending || agent.provider !== entry.provider) {
+        || agent.nextTurnPending || agent.provider !== entry.provider || !store.enabled(agent.workspaceId ?? entry.workspaceId)) {
         cancel(entry.agentId);
         return;
       }
@@ -64,7 +64,7 @@ export function startScheduler({ store, fetchAgent, send, log }: SchedulerOption
       const sent: PendingResume = { ...entry, phase: "sent" };
       store.put(sent);
       nextSendAt = Date.now() + spacing;
-      const delivered = await send(entry.agentId).catch((error: unknown) => {
+      const delivered = await send(entry.agentId, agent.workspaceId ?? entry.workspaceId).catch((error: unknown) => {
         log(`Resume send failed for ${entry.agentId}: ${String(error)}`);
         return false;
       });
@@ -76,12 +76,34 @@ export function startScheduler({ store, fetchAgent, send, log }: SchedulerOption
   }
 
   for (const entry of store.entries()) {
-    if (entry.phase === "scheduled") arm(entry);
+    if (entry.phase !== "scheduled") continue;
+    if (store.enabled(entry.workspaceId)) arm(entry);
+    else cancel(entry.agentId);
   }
 
   return {
-    schedule(resume: Omit<PendingResume, "phase">, maxWaitHours: number) {
+    async setWorkspaceEnabled(workspaceId: string, enabled: boolean) {
+      // Schedules written before workspace controls have only an agent ID.
+      const legacy = new Set<PendingResume>();
+      if (!enabled) {
+        for (const entry of store.entries()) {
+          if (entry.phase !== "scheduled" || entry.workspaceId) continue;
+          const agent = await fetchAgent(entry.agentId);
+          if (agent?.workspaceId === workspaceId) legacy.add(entry);
+        }
+      }
       if (stopped) return;
+      store.setEnabled(workspaceId, enabled);
+      if (!enabled) {
+        for (const entry of store.entries()) {
+          if (entry.phase === "scheduled" && (entry.workspaceId === workspaceId || legacy.has(entry))) {
+            cancel(entry.agentId);
+          }
+        }
+      }
+    },
+    schedule(resume: Omit<PendingResume, "phase">, maxWaitHours: number) {
+      if (stopped || !store.enabled(resume.workspaceId)) return;
       const entry: PendingResume = { ...resume, phase: "scheduled" };
       if (entry.attempts >= maxAttempts) {
         // Recovery must not turn this same stop into a fresh retry after restart.

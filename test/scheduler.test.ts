@@ -24,6 +24,7 @@ function setup(t: TestContext) {
     const scheduler = startScheduler({
       store: openStore(file, assert.fail),
       fetchAgent: async (id) => ({
+        workspaceId: id === "other" ? "B" : "A",
         provider: "opencode", status: running.has(id) ? "running" : "idle",
         archivedAt: archived.has(id) ? new Date(now).toISOString() : null,
       }),
@@ -35,6 +36,31 @@ function setup(t: TestContext) {
   };
   return { file, sent, logs, start };
 }
+
+test("workspace opt-out cancels known and legacy timers, survives restart and leaves other workspaces alone", async (t) => {
+  const { file, sent, start } = setup(t);
+  const scheduler = start();
+  scheduler.schedule(entry("legacy", 1_000), 24);
+  scheduler.schedule({ ...entry("new", 1_000), workspaceId: "A" }, 24);
+  scheduler.schedule({ ...entry("other", 1_000), workspaceId: "B" }, 24);
+  await scheduler.setWorkspaceEnabled("A", false);
+  scheduler.schedule({ ...entry("blocked", 1_000), workspaceId: "A" }, 24);
+  const saved = openStore(file, assert.fail);
+  assert.equal(saved.enabled("A"), false);
+  assert.equal(saved.enabled("B"), true);
+  assert.deepEqual(saved.entries().map(({ agentId }) => agentId), ["other"]);
+  scheduler.stop();
+  const restarted = start();
+  t.mock.timers.tick(1_000);
+  await Promise.resolve();
+  assert.deepEqual(sent, ["other"]);
+  await restarted.setWorkspaceEnabled("A", true);
+  const restored = openStore(file, assert.fail);
+  assert.equal(restored.enabled("A", now), false);
+  assert.equal(restored.enabled("A", now + 2_000), true);
+  restarted.schedule({ ...entry("fresh", 60_000), workspaceId: "A" }, 24);
+  assert.equal(openStore(file, assert.fail).get("fresh")?.phase, "scheduled");
+});
 
 test("overwriting an agent's schedule leaves one durable resume", async (t) => {
   const { file, sent, start } = setup(t);

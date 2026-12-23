@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useAgents, type PluginClientContribution, type PluginWorkspaceRowBadgeItemProps } from "@getpaseo/plugin/client";
 import { WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
 import { countdown } from "./client/countdown.ts";
+import { addWorkspaceControls } from "./client/workspace.tsx";
 import { scheduledResumes, type Schedule } from "./shared/schedule.ts";
 
 function ResumeTime({ due, count }: { due: number; count: number }) {
@@ -51,7 +52,9 @@ const contribute: PluginClientContribution = (client) => {
       return entries.length ? <WorkspaceSchedule {...props} schedule={entries} /> : null;
     },
   });
+  const removeControls = addWorkspaceControls(client);
   return () => {
+    removeControls();
     stream();
     return remove();
   };

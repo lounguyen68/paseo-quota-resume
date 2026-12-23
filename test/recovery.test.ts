@@ -17,7 +17,7 @@ test("restore missed stops and catch late errors without racing hooks or replayi
   const scheduler = startScheduler({ store, send: assert.fail, fetchAgent: assert.fail, log: assert.fail });
   const inspections = new Map<string, object>();
   const agents = ["missed", "late", "active", "manual", "race", "child", "sent", "exhausted"].map((id) => ({
-    id, updatedAt: new Date(now).toISOString(), provider: "claude", status: "idle",
+    id, workspaceId: id === "missed" ? "A" : "B", updatedAt: new Date(now).toISOString(), provider: "claude", status: "idle",
     labels: id === "child" ? { "paseo.parent-agent-id": "parent" } : {},
   }));
   for (const phase of ["sent", "exhausted"] as const) {
@@ -51,12 +51,18 @@ test("restore missed stops and catch late errors without racing hooks or replayi
   assert.deepEqual(reads, ["missed", "late", "active", "manual", "race"]);
   assert.equal(store.get("missed")?.resetAt, "2026-12-23T20:01:30.000Z");
   assert.equal(store.entries().length, 3);
+  await scheduler.setWorkspaceEnabled("A", false);
+  assert.equal(store.get("missed"), undefined);
   agents[1].updatedAt = new Date(now + 10_000).toISOString();
   reads.length = 0;
   t.mock.timers.tick(60_000);
   await setImmediate();
   assert.equal(store.get("late")?.phase, "scheduled");
   assert.deepEqual(reads, ["late", "active", "race"]);
+  await scheduler.setWorkspaceEnabled("A", true);
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  assert.equal(store.get("missed"), undefined, "re-enabling must not restore a canceled stop");
   stop();
   reads.length = 0;
   t.mock.timers.tick(60_000);

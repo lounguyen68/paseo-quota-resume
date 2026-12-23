@@ -32,6 +32,12 @@ Paseo installs the locked dependencies during setup. To pull a newer revision, r
 
 3. Start Paseo with the updated configuration. Look for `[paseo-quota-resume]` in the plugin logs after a quota stop.
 
+## Workspace controls
+
+Select the clock in the workspace header to open **Quota Resume**. Switching **Auto-resume** off cancels pending resumes for all agents in that workspace and hides the countdown. Other workspaces keep their schedules. Turning it back on only applies to future quota stops.
+
+Auto-resume defaults to on. Paseo clients on the same host share this preference, saved in `workspaces.json` beside the plugin's schedule file.
+
 ## Sidebar
 
 Look under the workspace name for a clock and **Resume in 12m**. When several agents are waiting, **2 waiting · 12m** shows the time until the next attempt. **Resume pending** means the scheduled time has arrived and the agent is still waiting. The badge disappears when no scheduled resumes remain.
