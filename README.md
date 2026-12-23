@@ -2,6 +2,16 @@
 
 Paseo Quota Resume sends a follow-up prompt to the same agent after a provider quota stop. It keeps one pending resume per agent and restores pending resumes when the plugin starts.
 
+## Install from GitHub
+
+This requires Paseo 0.21.3 or later and npm on the daemon host.
+
+```sh
+paseo plugin install git:https://github.com/lounguyen68/paseo-quota-resume.git --ref main
+```
+
+Paseo installs the locked dependencies during setup. To pull a newer revision, run `paseo plugin update paseo-quota-resume`.
+
 ## Install from this directory
 
 1. Use Paseo 0.21.3 or later. Run `npm ci` in this checkout so Paseo can compile the client and server entries.
