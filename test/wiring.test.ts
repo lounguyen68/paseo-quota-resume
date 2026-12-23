@@ -56,7 +56,9 @@ test("a resumed turn reconciles sent state without a provider message ID", async
   const cleanup = contribute(server);
   try {
     assert.deepEqual(updates, [[]], "sent entries are hidden on startup");
-    const context = {} as PluginHookContext;
+    const context = {
+      paseo: { agents: { ref: () => ({ timeline: { refetch: async () => ({ entries: [] }) } }) } },
+    } as unknown as PluginHookContext;
     for (const id of ["retry", "cap", "success"]) {
       const agent: After["agent"] = {
         id, provider: "opencode", parentAgentId: null, workspaceId: null,
@@ -69,7 +71,9 @@ test("a resumed turn reconciles sent state without a provider message ID", async
         : { kind: "failed", error: { message: reason } };
       await after({ agent, turnId: null, outcome }, context);
     }
-    const entries = openStore(file, assert.fail).entries();
+    const saved = openStore(file, assert.fail);
+    assert.equal(saved.get("cap")?.phase, "exhausted");
+    const entries = saved.entries().filter((entry) => entry.phase === "scheduled");
     assert.equal(entries.length, 1);
     assert.equal(entries[0].agentId, "retry");
     assert.equal(entries[0].phase, "scheduled");

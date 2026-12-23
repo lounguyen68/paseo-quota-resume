@@ -60,6 +60,8 @@ The plugin registers host settings with Paseo. Defaults apply when the settings 
 
 ## Behavior and limits
 
+- At startup and once a minute, the plugin checks recently updated idle or errored agents for missed quota stops. It reads only the last timeline item and skips unchanged agents and existing schedules. Recovery requires a reset time in the message that is still in the future. It calculates that time from the original event, even when the provider omitted the turn ID.
+- Once an agent reaches the retry limit, the plugin saves an `exhausted` marker so recovery cannot restart the same sequence. Starting a new turn or archiving the agent clears the marker.
 - The plugin checks failed outcomes and the items that end the finished turn. It looks up usage by agent ID through the daemon, which resolves the provider account. If a suitable usage window is unavailable, the plugin reads the reset from the message or backs off for 15, 60, then 180 minutes. It adds 90 seconds to each delay.
 - The plugin recognizes the provider messages listed under [Detected messages](#detected-messages). A provider can change its wording or report a limit that requires manual action, such as buying credits. The plugin stops after three automatic resumes that hit quota.
 - Resuming manually or archiving the agent clears its scheduled resume. The timer also checks that the agent still exists, uses the original provider, and has no turn running or about to start. Resumes that become due together are staggered by 30 seconds.

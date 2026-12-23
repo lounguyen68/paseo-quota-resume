@@ -4,9 +4,11 @@ import type { PluginHookEvents } from "@getpaseo/plugin/server";
 type Outcome = PluginHookEvents["agent.turn.after"]["outcome"];
 type Window = PaseoProviderUsageResult["providers"][number]["windows"][number];
 type TimelineItem = { type: string; text?: string; message?: string };
+type Entry = { item: TimelineItem; timestamp: string; turnId?: string | null };
 
 const quotaMessage = /^(?:\[System Error\]\s*)?(?:You['’]ve hit your (?:(?:5-hour|session|weekly|monthly) limit|usage limit)\b|Rate limit exceeded\.|Free usage limit reached\.|OpenCode Go (?:[\w -]+ )?usage limit reached\.|Your workspace is out of credits\.|(?:⚠\s*)?(?:Third-party|Individual) quota reached\.|⚠\s*(?:[\w-]+ )*usage limit reached\.)/i;
 const resetHint = /\bresets\s|\btry again at\s/i;
+const grace = 90_000;
 
 export function classifyQuota(outcome: Outcome, timeline: readonly TimelineItem[]) {
   let detected = outcome.kind === "failed" && quotaMessage.test(outcome.error.message.trim())
@@ -25,6 +27,34 @@ export function classifyQuota(outcome: Outcome, timeline: readonly TimelineItem[
     detected ??= match;
   }
   return detected;
+}
+
+// A provider can append its error outside the turn. Never attach an older
+// unscoped item to a later reply, or treat a different turn as our own.
+export function turnQuota(outcome: Outcome, turnId: string | null, entries: readonly Entry[], lastUserMessageAt?: string | null) {
+  const last = entries.at(-1);
+  if (last && last.turnId == null) {
+    if (lastUserMessageAt && Date.parse(last.timestamp) < Date.parse(lastUserMessageAt)) {
+      return classifyQuota(outcome, []);
+    }
+    return classifyQuota(outcome, [last.item]);
+  }
+  const items = turnId && last?.turnId === turnId
+    ? entries.filter((entry) => entry.turnId === turnId).map((entry) => entry.item)
+    : [];
+  return classifyQuota(outcome, items);
+}
+
+export function recoverQuota(last: Entry, now: number, maxWaitHours: number) {
+  const occurred = Date.parse(last.timestamp);
+  const maxWait = maxWaitHours * 3_600_000;
+  if (!Number.isFinite(occurred) || occurred > now || now - occurred > maxWait) return;
+  const detection = classifyQuota({ kind: "completed" }, [last.item]);
+  if (!detection) return;
+  // Resolve wall-clock and relative resets at the original event, never at startup.
+  const reset = messageReset(detection.reason, occurred);
+  if (reset === undefined || reset <= now || reset + grace - occurred > maxWait) return;
+  return { reason: detection.reason, resetAt: new Date(reset + grace).toISOString(), source: "message" as const };
 }
 
 const minute = 60_000;
@@ -107,7 +137,7 @@ function messageReset(message: string, now: number) {
     const [, days = "0", hours = "0", minutes = "0", seconds = "0"] = relative;
     const reset = now + Number(days) * day + Number(hours) * 60 * minute
       + Number(minutes) * minute + Number(seconds) * 1000;
-    if (Number.isFinite(new Date(reset + 90_000).getTime())) return reset;
+    if (Number.isFinite(new Date(reset + grace).getTime())) return reset;
   }
   return wallClockReset(message, now) ?? retryAtReset(message, now);
 }
@@ -146,5 +176,5 @@ export function resolveResetAt(
   const parsed = reported === undefined ? messageReset(message, now) : undefined;
   const time = reported ?? parsed ?? now + ([15, 60, 180][attempts] ?? 180) * minute;
   const source = reported !== undefined ? "usage" : parsed !== undefined ? "message" : "backoff";
-  return { resetAt: new Date(time + 90_000).toISOString(), source } as const;
+  return { resetAt: new Date(time + grace).toISOString(), source } as const;
 }

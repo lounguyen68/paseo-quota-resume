@@ -10,7 +10,7 @@ const pendingResume = z.strictObject({
   source: z.enum(["usage", "message", "backoff"]),
   reason: z.string(),
   attempts: z.number().int().nonnegative(),
-  phase: z.enum(["scheduled", "sent"]).default("scheduled"),
+  phase: z.enum(["scheduled", "sent", "exhausted"]).default("scheduled"),
 });
 
 export type PendingResume = z.infer<typeof pendingResume>;

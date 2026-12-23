@@ -105,6 +105,8 @@ test("skips waits beyond 24 hours and stops after the third resume hits quota", 
   scheduler.schedule(entry("agent", 2_000, 3), 24);
   assert.match(logs[0], /exceeds the 24-hour wait limit/);
   assert.match(logs[1], /All 3 resume attempts/);
+  assert.equal(openStore(file, assert.fail).get("agent")?.phase, "exhausted");
+  scheduler.cancelScheduled("agent");
   assert.deepEqual(openStore(file, assert.fail).entries(), []);
 });
 

@@ -6,8 +6,9 @@ import { createHostClient } from "@getpaseo/client/node";
 import { defineSettings } from "@getpaseo/plugin";
 import type { PluginServerContribution } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { classifyQuota, resolveResetAt } from "./server/detect.ts";
+import { resolveResetAt, turnQuota } from "./server/detect.ts";
 import { localEndpoint } from "./server/endpoint.ts";
+import { startRecovery } from "./server/recovery.ts";
 import { startScheduler } from "./server/scheduler.ts";
 import { openStore } from "./server/store.ts";
 import { scheduledResumes } from "./shared/schedule.ts";
@@ -122,13 +123,12 @@ const contribute: PluginServerContribution = (server) => {
         const values = await readSettings();
         if (agent.parentAgentId && !values.includeSubagents) return;
 
-        const timeline = turnId === null ? null : await paseo.agents.ref(agent.id).timeline
+        const timeline = await paseo.agents.ref(agent.id).timeline
           .refetch({ direction: "tail", limit: 1, wholeTurns: true })
           .catch(() => null);
         const activeTurn = timeline?.agent?.activeTurn;
         if (activeTurn && activeTurn.turnId !== turnId) return;
-        const entries = timeline?.entries.filter((entry) => entry.turnId === turnId) ?? [];
-        const detection = classifyQuota(outcome, entries.map((entry) => entry.item));
+        const detection = turnQuota(outcome, turnId, timeline?.entries ?? [], timeline?.agent?.lastUserMessageAt);
         if (inspections.get(agent.id) !== inspection) return;
         const previous = store.get(agent.id);
         if (!detection) {
@@ -156,8 +156,10 @@ const contribute: PluginServerContribution = (server) => {
     }),
   ];
 
+  const stopRecovery = startRecovery({ localClient, readSettings, store, scheduler, inspections, log });
   return async () => {
     stopped = true;
+    stopRecovery();
     inspections.clear();
     for (const stop of unhook) stop();
     scheduler.stop();

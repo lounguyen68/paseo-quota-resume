@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { classifyQuota, resolveResetAt } from "../server/detect.ts";
+import { classifyQuota, recoverQuota, resolveResetAt, turnQuota } from "../server/detect.ts";
 
 // Codex formats its retry time in the local zone of the machine running it.
 process.env.TZ = "Asia/Saigon";
@@ -12,6 +12,32 @@ const rateLimit = "[System Error] Rate limit exceeded. Please try again later.";
 const codex = "Your workspace is out of credits. Add credits to continue.";
 const thirdParty = "\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 2h57m49s.\n";
 const individual = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 69h8m43s.\n";
+
+const orphan = {
+  timestamp: "2026-12-23T16:01:20.872Z",
+  item: { type: "assistant_message", text: "[System Error] You've hit your 5-hour limit · resets 3am (Asia/Saigon)\n\ncode: rate_limit" },
+};
+
+test("only the final unscoped quota notice can stand in for a missing turn ID", () => {
+  const completed = { kind: "completed" } as const;
+  const reply = { ...orphan, turnId: "first", item: { type: "assistant_message", text: "Done" } };
+  for (const id of ["first", null]) {
+    assert.equal(turnQuota(completed, id, [reply, orphan])?.reason, orphan.item.text);
+    assert.equal(turnQuota(completed, id, [orphan, reply]), null);
+    assert.equal(turnQuota(completed, id, [{ ...orphan, turnId: "other" }]), null);
+    assert.equal(turnQuota(completed, id, [orphan], "2026-12-23T16:05:00Z"), null);
+  }
+});
+
+test("recover the original reset across midnight, never roll an expired stop forward", () => {
+  const now = Date.parse("2026-12-23T17:55:00Z");
+  assert.equal(recoverQuota(orphan, now, 24)?.resetAt, "2026-12-23T20:01:30.000Z");
+  assert.equal(recoverQuota(orphan, Date.parse("2026-12-23T20:00:01Z"), 24), undefined);
+  assert.equal(recoverQuota(orphan, now, 2), undefined);
+  assert.equal(recoverQuota({ ...orphan, item: { type: "error", message: rateLimit } }, now, 24), undefined);
+  assert.equal(recoverQuota({ ...orphan, item: { type: "notification", message: thirdParty } }, now, 24)?.resetAt,
+    "2026-12-23T19:00:39.872Z");
+});
 
 test("classifies provider messages recorded in the Paseo database and Codex logs", () => {
   for (const message of [fiveHour, weekly, session, rateLimit, codex, thirdParty, individual]) {

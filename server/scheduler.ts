@@ -84,7 +84,9 @@ export function startScheduler({ store, fetchAgent, send, log }: SchedulerOption
       if (stopped) return;
       const entry: PendingResume = { ...resume, phase: "scheduled" };
       if (entry.attempts >= maxAttempts) {
-        cancel(entry.agentId);
+        // Recovery must not turn this same stop into a fresh retry after restart.
+        clear(entry.agentId);
+        store.put({ ...entry, phase: "exhausted" });
         log(`Skipped ${entry.agentId}. All ${maxAttempts} resume attempts hit a usage limit.`);
         return;
       }
@@ -98,7 +100,7 @@ export function startScheduler({ store, fetchAgent, send, log }: SchedulerOption
     },
     cancel,
     cancelScheduled(id: string) {
-      if (store.get(id)?.phase === "scheduled") cancel(id);
+      if (store.get(id)?.phase !== "sent") cancel(id);
     },
     stop() {
       stopped = true;
