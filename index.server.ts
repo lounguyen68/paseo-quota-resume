@@ -8,10 +8,11 @@ import type { PluginServerContribution } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { resolveResetAt, turnQuota } from "./server/detect.ts";
 import { localEndpoint } from "./server/endpoint.ts";
+import { openOutbox } from "./server/outbox.ts";
 import { startRecovery } from "./server/recovery.ts";
 import { startScheduler } from "./server/scheduler.ts";
 import { openStore } from "./server/store.ts";
-import { scheduledResumes, setWorkspaceEnabled, workspaceStatus } from "./shared/schedule.ts";
+import { agentOutbox, queueMessage, scheduledResumes, setWorkspaceEnabled, takeMessage, workspaceStatus } from "./shared/schedule.ts";
 
 const id = "paseo-quota-resume";
 const settingsDefinition = defineSettings({
@@ -31,6 +32,16 @@ const contribute: PluginServerContribution = (server) => {
   const home = process.env.PASEO_HOME ?? join(homedir(), ".paseo");
   const log = (message: string) => console.info(`[${id}] ${message}`);
   const store = openStore(join(home, "plugin-data", id, "state.json"), log);
+  const outbox = openOutbox(join(home, "plugin-data", id, "outbox.json"), store);
+  server.handle(agentOutbox, ({ agentId }, { push }) => {
+    const publish = () => {
+      void push(outbox.read(agentId)).catch(() => log("Cannot update message queue."));
+    };
+    publish();
+    return outbox.subscribe(publish);
+  });
+  server.handle(queueMessage, ({ agentId, queueId, text }) => outbox.enqueue(agentId, queueId, text));
+  server.handle(takeMessage, ({ agentId, id }) => outbox.take(agentId, id));
   const settings = server.registerSettings(settingsDefinition);
   server.handle(scheduledResumes, (_, { push }) => {
     function publish() {
@@ -89,14 +100,15 @@ const contribute: PluginServerContribution = (server) => {
 
   const scheduler = startScheduler({
     store,
+    outbox,
     log,
     fetchAgent: async (agentId) => (await (await localClient()).fetchAgent({ agentId }))?.agent ?? null,
-    send: async (agentId, workspaceId) => {
+    send: async (agentId, workspaceId, prompt) => {
       const { resumePrompt } = await readSettings();
       const connection = await localClient();
       if (stopped || !store.enabled(workspaceId)) return false;
       const messageId = randomUUID();
-      const receipt = await connection.sendAgentMessage(agentId, resumePrompt, {
+      const receipt = await connection.sendAgentMessage(agentId, prompt ?? resumePrompt, {
         messageId,
         activeTurnBehavior: "queue",
       });

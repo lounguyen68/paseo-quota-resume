@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import type { PaseoAgent } from "@getpaseo/client";
+import type { openOutbox } from "./outbox.ts";
 import type { PendingResume, openStore } from "./store.ts";
 
 const maxTimerDelay = 2 ** 31 - 1;
@@ -9,11 +11,12 @@ type Agent = Pick<PaseoAgent, "provider" | "status" | "archivedAt" | "activeTurn
 type SchedulerOptions = {
   store: ReturnType<typeof openStore>;
   fetchAgent: (id: string) => Promise<Agent | null>;
-  send: (id: string, workspaceId?: string | null) => Promise<boolean>;
+  outbox?: ReturnType<typeof openOutbox>;
+  send: (id: string, workspaceId?: string | null, prompt?: string) => Promise<boolean>;
   log: (message: string) => void;
 };
 
-export function startScheduler({ store, fetchAgent, send, log }: SchedulerOptions) {
+export function startScheduler({ store, outbox, fetchAgent, send, log }: SchedulerOptions) {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   let stopped = false;
   let nextSendAt = -Infinity;
@@ -62,12 +65,18 @@ export function startScheduler({ store, fetchAgent, send, log }: SchedulerOption
       }
       // Persist the claim before sending so a restart cannot replay the prompt.
       const sent: PendingResume = { ...entry, phase: "sent" };
-      store.put(sent);
-      nextSendAt = Date.now() + spacing;
-      const delivered = await send(entry.agentId, agent.workspaceId ?? entry.workspaceId).catch((error: unknown) => {
-        log(`Resume send failed for ${entry.agentId}: ${String(error)}`);
-        return false;
-      });
+      const batch = outbox?.claim(entry);
+      let delivered = false;
+      try {
+        store.put(sent);
+        nextSendAt = Date.now() + spacing;
+        delivered = await send(entry.agentId, agent.workspaceId ?? entry.workspaceId, batch?.prompt).catch((error: unknown) => {
+          log(`Resume send failed for ${entry.agentId}: ${String(error)}`);
+          return false;
+        });
+      } finally {
+        batch?.finish(delivered);
+      }
       if (!delivered && isPending(sent)) cancel(entry.agentId);
     } catch (error) {
       log(`Resume failed for ${entry.agentId}: ${String(error)}`);
@@ -104,7 +113,7 @@ export function startScheduler({ store, fetchAgent, send, log }: SchedulerOption
     },
     schedule(resume: Omit<PendingResume, "phase">, maxWaitHours: number) {
       if (stopped || !store.enabled(resume.workspaceId)) return;
-      const entry: PendingResume = { ...resume, phase: "scheduled" };
+      const entry: PendingResume = { ...resume, queueId: randomUUID(), phase: "scheduled" };
       if (entry.attempts >= maxAttempts) {
         // Recovery must not turn this same stop into a fresh retry after restart.
         clear(entry.agentId);

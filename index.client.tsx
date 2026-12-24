@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useAgents, type PluginClientContribution, type PluginWorkspaceRowBadgeItemProps } from "@getpaseo/plugin/client";
 import { WorkspaceRowBadge } from "@getpaseo/plugin/client/ui";
 import { countdown } from "./client/countdown.ts";
+import { addOutbox } from "./client/outbox.tsx";
 import { addWorkspaceControls } from "./client/workspace.tsx";
 import { scheduledResumes, type Schedule } from "./shared/schedule.ts";
 
@@ -53,7 +54,9 @@ const contribute: PluginClientContribution = (client) => {
     },
   });
   const removeControls = addWorkspaceControls(client);
+  const removeOutbox = addOutbox(client);
   return () => {
+    removeOutbox();
     removeControls();
     stream();
     return remove();

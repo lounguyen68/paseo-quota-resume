@@ -44,8 +44,7 @@ test("a resumed turn reconciles sent state without a provider message ID", async
         toggle = handler as unknown as typeof toggle;
       } else if (contract === workspaceStatus) {
         unsubscribeStatus = handler({ workspaceId: "A" }, { async push(value) { enabled.push(workspaceStatus.event.parse(value)); } });
-      } else {
-        assert.equal(contract, scheduledResumes);
+      } else if (contract === scheduledResumes) {
         unsubscribe = handler({}, { async push(entries) { updates.push(scheduledResumes.event.parse(entries)); } });
       }
     },

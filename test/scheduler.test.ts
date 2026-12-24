@@ -67,7 +67,9 @@ test("overwriting an agent's schedule leaves one durable resume", async (t) => {
   const scheduler = start();
   scheduler.schedule(entry("agent", 1_000), 24);
   scheduler.schedule(entry("agent", 2_000), 24);
-  assert.deepEqual(openStore(file, assert.fail).entries(), [entry("agent", 2_000)]);
+  const [scheduled] = openStore(file, assert.fail).entries();
+  assert.ok(scheduled.queueId);
+  assert.deepEqual(scheduled, { ...entry("agent", 2_000), queueId: scheduled.queueId });
 
   t.mock.timers.tick(1_000);
   await Promise.resolve();
@@ -75,7 +77,7 @@ test("overwriting an agent's schedule leaves one durable resume", async (t) => {
   t.mock.timers.tick(1_000);
   await Promise.resolve();
   assert.deepEqual(sent, ["agent"]);
-  assert.deepEqual(openStore(file, assert.fail).entries(), [{ ...entry("agent", 2_000), phase: "sent" }]);
+  assert.deepEqual(openStore(file, assert.fail).entries(), [{ ...scheduled, phase: "sent" }]);
   scheduler.stop();
   start();
   t.mock.timers.tick(60_000);

@@ -5,6 +5,7 @@ import { z } from "zod";
 
 const pendingResume = z.strictObject({
   agentId: z.string(),
+  queueId: z.string().optional(),
   workspaceId: z.string().nullable().optional(),
   provider: z.string(),
   resetAt: z.iso.datetime(),
@@ -25,7 +26,7 @@ function parseState(text: string): State {
   return stored;
 }
 
-function save(file: string, value: unknown) {
+export function save(file: string, value: unknown) {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
