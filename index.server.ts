@@ -8,11 +8,11 @@ import type { PluginServerContribution } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { resolveResetAt, turnQuota } from "./server/detect.ts";
 import { localEndpoint } from "./server/endpoint.ts";
-import { openOutbox } from "./server/outbox.ts";
+import { lastSentText, openOutbox } from "./server/outbox.ts";
 import { startRecovery } from "./server/recovery.ts";
 import { startScheduler } from "./server/scheduler.ts";
 import { openStore } from "./server/store.ts";
-import { agentOutbox, queueMessage, scheduledResumes, setWorkspaceEnabled, takeMessage, workspaceStatus } from "./shared/schedule.ts";
+import { agentOutbox, queueLastMessage, queueMessage, scheduledResumes, setWorkspaceEnabled, takeMessage, workspaceStatus } from "./shared/schedule.ts";
 
 const id = "paseo-quota-resume";
 const settingsDefinition = defineSettings({
@@ -41,6 +41,11 @@ const contribute: PluginServerContribution = (server) => {
     return outbox.subscribe(publish);
   });
   server.handle(queueMessage, ({ agentId, queueId, text }) => outbox.enqueue(agentId, queueId, text));
+  server.handle(queueLastMessage, async ({ agentId, queueId }, { paseo }) => {
+    if (outbox.read(agentId).queueId !== queueId) throw new Error("This agent is no longer waiting for quota.");
+    const text = await lastSentText(paseo.agents.ref(agentId).timeline);
+    return outbox.enqueue(agentId, queueId, text, true);
+  });
   server.handle(takeMessage, ({ agentId, id }) => outbox.take(agentId, id));
   const settings = server.registerSettings(settingsDefinition);
   server.handle(scheduledResumes, (_, { push }) => {

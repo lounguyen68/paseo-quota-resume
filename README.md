@@ -34,9 +34,11 @@ Paseo installs the locked dependencies during setup. To pull a newer revision, r
 
 ## Send when quota returns
 
-In an agent with a scheduled resume, type a text message and select **Gửi khi có quota** above the composer. The regular Send button still sends immediately. This option only saves text. Attachments are excluded.
+While an agent is waiting for quota, select the clock at the bottom right of the chat to queue your last sent text again. A checkmark means it is already queued. Your current draft stays intact.
 
-With the composer empty, select the pending message count and **Lấy lại** to move a message back into the composer. At the scheduled time the plugin sends the selected messages in order as a single prompt, separated by blank lines, in place of the default resume prompt.
+To queue a new draft, type a message and select **Send when quota resets** above the composer. The regular Send button still sends immediately. Only text is queued. Attachments are excluded.
+
+With the composer empty, select the pending message count and **Restore** to move a message back into the composer. At the scheduled time the plugin sends the selected messages in order as a single prompt, separated by blank lines, in place of the default resume prompt.
 
 The daemon stores the text in `outbox.json` beside the schedule file until Paseo accepts delivery or you take the text back. Canceled or undelivered messages stay available as drafts. They never carry over to a new schedule automatically. The scheduled time includes the plugin's 90-second buffer and does not guarantee that the provider has restored quota.
 

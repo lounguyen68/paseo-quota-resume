@@ -1,12 +1,32 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { PaseoAgentTimelineHandle, PaseoAgentTimelineRefetchOptions } from "@getpaseo/client";
 import { z } from "zod";
 import type { OutboxState } from "../shared/schedule.ts";
 import { save, type openStore, type PendingResume } from "./store.ts";
 
 const messages = z.array(z.object({
-  id: z.string(), agentId: z.string(), queueId: z.string(), text: z.string(),
+  id: z.string(), agentId: z.string(), queueId: z.string(), text: z.string(), lastSent: z.boolean().optional(),
 }));
+
+export async function lastSentText(timeline: Pick<PaseoAgentTimelineHandle, "refetch">) {
+  let cursor: PaseoAgentTimelineRefetchOptions["cursor"];
+  for (;;) {
+    const page = await timeline.refetch({ direction: cursor ? "before" : "tail", cursor, limit: 50 });
+    if (page.error || page.staleCursor) throw new Error("Could not read the latest message. Try again.");
+    const item = page.entries.findLast(({ item }) => item.type === "user_message")?.item;
+    if (item?.type === "user_message") {
+      if (item.images?.length || !item.text.trim()) {
+        throw new Error("Only text messages can be queued. Type a draft to send instead.");
+      }
+      return item.text;
+    }
+    const next = page.startCursor;
+    if (!page.hasOlder || !next || (cursor && next.seq >= cursor.seq)) break;
+    cursor = next;
+  }
+  throw new Error("No sent message found in this chat.");
+}
 
 // Older schedules have no queue ID. New schedules always get a fresh ID, even
 // when a canceled stop and a new one have the same reset time.
@@ -38,7 +58,7 @@ export function openOutbox(file: string, store: ReturnType<typeof openStore>) {
       return {
         queueId,
         messages: items.filter((m) => m.agentId === agentId && !sending.has(m.id))
-          .map((m) => ({ id: m.id, text: m.text, pending: m.queueId === queueId })),
+          .map((m) => ({ id: m.id, text: m.text, pending: m.queueId === queueId, ...(m.lastSent && { lastSent: true }) })),
       };
     },
     subscribe(listener: () => void) {
@@ -46,15 +66,19 @@ export function openOutbox(file: string, store: ReturnType<typeof openStore>) {
       listeners.add(listener);
       return () => { stop(); listeners.delete(listener); };
     },
-    enqueue(agentId: string, queueId: string, text: string) {
-      if (current(agentId) !== queueId) throw new Error("Lịch chờ đã thay đổi. Tin chưa được lưu.");
+    enqueue(agentId: string, queueId: string, text: string, lastSent = false) {
+      if (current(agentId) !== queueId) throw new Error("The schedule changed. Your message was not queued.");
+      if (lastSent) {
+        const existing = items.find((m) => m.agentId === agentId && m.queueId === queueId && m.lastSent);
+        if (existing) return existing.id;
+      }
       const id = randomUUID();
-      write([...items, { agentId, queueId, text, id }]);
+      write([...items, { agentId, queueId, text, id, lastSent }]);
       return id;
     },
     take(agentId: string, id: string) {
       const item = items.find((m) => m.id === id && m.agentId === agentId);
-      if (!item || sending.has(id)) throw new Error("Tin này không còn trong danh sách chờ.");
+      if (!item || sending.has(id)) throw new Error("This message is no longer in the queue.");
       write(items.filter((m) => m !== item));
       return item.text;
     },

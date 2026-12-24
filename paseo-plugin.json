@@ -2,6 +2,6 @@
   "id": "paseo-quota-resume",
   "name": "Quota Resume",
   "description": "Resumes Paseo agents after provider quota resets.",
-  "build": [["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"]],
+  "build": [["npm", "ci", "--omit=dev", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund"]],
   "requirements": { "paseo": ">=0.21.3" }
 }

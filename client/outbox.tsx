@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
+import { Pressable, Text, View } from "react-native";
 import {
-  useComposers, useRpc, useSubscription,
+  useComposers, useRpc, useSubscription, type PluginChatFooterItemProps,
   type PluginClientContext, type PluginComposerPillItemProps, type PluginPopoverProps,
 } from "@getpaseo/plugin/client";
-import { ComposerPill, ScrollView, SettingsAction, SettingsCard } from "@getpaseo/plugin/client/ui";
-import { agentOutbox, queueMessage, takeMessage, type OutboxState } from "../shared/schedule.ts";
+import { ComposerPill, Icon, ScrollView, SettingsAction, SettingsCard, useToast } from "@getpaseo/plugin/client/ui";
+import { agentOutbox, queueLastMessage, queueMessage, takeMessage, type OutboxState } from "../shared/schedule.ts";
 
 type Target = { client: PluginClientContext; agentId: string };
 
@@ -29,7 +30,7 @@ function Messages({ client, agentId, close }: Target & Pick<PluginPopoverProps, 
       latest.setPrompt(latest.prompt ? latest.prompt + "\n\n" + text : text);
       close();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Không thể lấy lại tin.");
+      setError(cause instanceof Error ? cause.message : "Could not restore the message.");
     } finally {
       setBusy(false);
     }
@@ -38,8 +39,8 @@ function Messages({ client, agentId, close }: Target & Pick<PluginPopoverProps, 
     <ScrollView contentContainerStyle={{ padding: 12 }}>
       <SettingsCard>
         {state?.messages.map((message, index) => (
-          <SettingsAction key={message.id} label={message.pending ? "Chờ quota" : "Bản nháp"}
-            hint={message.text} actionLabel="Lấy lại" disabled={busy}
+          <SettingsAction key={message.id} label={message.pending ? "Queued" : "Draft"}
+            hint={message.text} actionLabel="Restore" disabled={busy}
             error={index === 0 ? error : undefined} onPress={() => restore(message.id)} />
         ))}
       </SettingsCard>
@@ -56,8 +57,8 @@ function QueueButton({ agentId, client, state, openPopover }: Target & {
   const { queueId, messages } = state;
   const text = composer?.prompt ?? "";
   if (queueId && text.trim()) {
-    return <ComposerPill icon="Clock" label="Gửi khi có quota"
-      title="Chỉ lưu văn bản. Các tin chờ sẽ được gửi chung một lượt."
+    return <ComposerPill icon="Clock" label="Send when quota resets"
+      title="Queue draft text only. Queued messages will be sent together."
       disabled={!!composer?.attachments.length}
       onPress={async () => {
         if (saving.current) return;
@@ -74,10 +75,49 @@ function QueueButton({ agentId, client, state, openPopover }: Target & {
   if (!messages.length) return null;
   const pending = messages.filter((m) => m.pending).length;
   const drafts = messages.length - pending;
-  const label = [pending && `${pending} tin chờ gửi`, drafts && `${drafts} bản nháp`].filter(Boolean).join(" · ");
+  const label = [pending && `${pending} queued`, drafts && `${drafts} draft${drafts === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
   return <ComposerPill icon="Inbox" label={label} onPress={() => openPopover(
     ({ close }) => <Messages agentId={agentId} client={client} close={close} />,
   )} />;
+}
+
+function LastMessageButton({ agentId, theme, layout }: PluginChatFooterItemProps) {
+  const state = useOutbox(agentId);
+  const enqueue = useRpc(queueLastMessage);
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const queueId = state?.queueId;
+  if (!queueId) return null;
+  const queued = state.messages.some((m) => m.pending && m.lastSent);
+  const label = queued ? "Last message queued" : "Queue last message for quota reset";
+  const size = layout.compact ? 44 : 32;
+  const color = hovered ? theme.colors.foreground : theme.colors.foregroundMuted;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingHorizontal: 8 }}>
+      {hovered && <Text style={{ fontSize: 12, color }}>{label}</Text>}
+      <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={busy || queued}
+        onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+        style={({ pressed }) => ({
+          width: size, height: size, borderRadius: 8, alignItems: "center", justifyContent: "center",
+          backgroundColor: pressed || hovered ? theme.colors.surface2 : "transparent",
+        })}
+        onPress={async () => {
+          setBusy(true);
+          try {
+            await enqueue({ agentId, queueId });
+            toast.show("Last message queued for quota reset.");
+          } catch (cause) {
+            toast.error(cause instanceof Error ? cause.message : "Could not queue the last message.");
+          } finally {
+            setBusy(false);
+            setHovered(false);
+          }
+        }}>
+        <Icon name={queued ? "Check" : "Clock"} size={16} color={queued ? theme.colors.statusSuccess : color} />
+      </Pressable>
+    </View>
+  );
 }
 
 export function addOutbox(client: PluginClientContext) {
@@ -86,8 +126,13 @@ export function addOutbox(client: PluginClientContext) {
     if (!state || (!state.queueId && !state.messages.length)) return null;
     return <QueueButton client={client} agentId={agentId} state={state} openPopover={openPopover} />;
   }
-  return client.addComposerPillItem({
-    id: "quota-outbox", title: "Gửi khi có quota",
+  const removeFooter = client.addChatFooterItem({
+    id: "quota-last-message",
+    Component: (props) => <LastMessageButton key={props.agentId} {...props} />,
+  });
+  const removePill = client.addComposerPillItem({
+    id: "quota-outbox", title: "Send when quota resets",
     Component: (props) => <Item key={props.agentId} {...props} />,
   });
+  return () => { removeFooter(); removePill(); };
 }

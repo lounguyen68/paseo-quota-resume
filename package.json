@@ -16,14 +16,17 @@
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test test/*.test.ts"
   },
-  "devDependencies": {
+  "dependencies": {
     "@getpaseo/client": "0.21.3",
     "@getpaseo/plugin": "0.21.3",
     "@getpaseo/protocol": "0.21.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
     "@types/node": "22.20.8",
     "@types/react": "19.3.4",
     "react": "19.3.1",
-    "typescript": "5.9.3",
-    "zod": "4.6.7"
+    "react-native": "0.81.5",
+    "typescript": "5.9.3"
   }
 }

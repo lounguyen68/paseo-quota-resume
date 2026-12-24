@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { openOutbox } from "../server/outbox.ts";
+import { lastSentText, openOutbox } from "../server/outbox.ts";
 import { startScheduler } from "../server/scheduler.ts";
 import { openStore } from "../server/store.ts";
 
@@ -31,6 +31,43 @@ function fixture(t: TestContext, delivered = true) {
     return { store, outbox, scheduler, sent };
   };
 }
+
+function timeline(...pages: unknown[][]) {
+  return {
+    async refetch(options: { direction: string }) {
+      const entries = pages.shift()!.map((item) => ({ item }));
+      return { entries, hasOlder: pages.length > 0, startCursor: { seq: pages.length, epoch: "test" } };
+    },
+  } as unknown as Parameters<typeof lastSentText>[0];
+}
+
+test("the chat clock queues the latest sent text once even across pages and clients", async (t) => {
+  const { outbox, scheduler, sent } = fixture(t)();
+  scheduler.schedule(resume, 24);
+  const queue = outbox.read("a").queueId!;
+  const text = await lastSentText(timeline(
+    [{ type: "tool_call" }, { type: "assistant_message", text: "Quota limit" }],
+    [{ type: "user_message", text: "older" }, { type: "user_message", text: "latest" }],
+  ));
+  assert.equal(text, "latest");
+  const id = outbox.enqueue("a", queue, text, true);
+  assert.equal(outbox.enqueue("a", queue, text, true), id);
+  assert.deepEqual(outbox.read("a").messages, [{ id, text, pending: true, lastSent: true }]);
+  assert.equal(outbox.take("a", id), text);
+  assert.notEqual(outbox.enqueue("a", queue, text, true), id);
+  t.mock.timers.tick(1_000);
+  await setImmediate();
+  assert.deepEqual(sent, ["latest"]);
+});
+
+test("never resend an older prompt when the latest message is empty or includes images", async () => {
+  for (const message of [{ text: " " }, { text: "caption", images: [{}] }]) {
+    await assert.rejects(lastSentText(timeline([
+      { type: "user_message", text: "older" }, { type: "user_message", ...message },
+    ])), /Only text/);
+  }
+  await assert.rejects(lastSentText(timeline([{ type: "assistant_message", text: "No prompt" }])), /No sent message/);
+});
 
 test("deliver only selected text once, in order, after restart", async (t) => {
   const start = fixture(t);

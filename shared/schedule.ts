@@ -31,7 +31,7 @@ export const setWorkspaceEnabled = defineRpc({
 const agent = z.object({ agentId: z.string().min(1) });
 const outboxState = z.object({
   queueId: z.string().nullable(),
-  messages: z.array(z.object({ id: z.string(), text: z.string(), pending: z.boolean() })),
+  messages: z.array(z.object({ id: z.string(), text: z.string(), pending: z.boolean(), lastSent: z.boolean().optional() })),
 });
 export type OutboxState = z.infer<typeof outboxState>;
 export const agentOutbox = defineSubscription({
@@ -42,6 +42,11 @@ export const agentOutbox = defineSubscription({
 export const queueMessage = defineRpc({
   name: "queue-message",
   input: agent.extend({ queueId: z.string(), text: z.string().refine((value) => !!value.trim()) }),
+  output: z.string(),
+});
+export const queueLastMessage = defineRpc({
+  name: "queue-last-message",
+  input: agent.extend({ queueId: z.string() }),
   output: z.string(),
 });
 export const takeMessage = defineRpc({
